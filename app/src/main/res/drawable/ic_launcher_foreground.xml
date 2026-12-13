@@ -1,33 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 加粗毛笔笔触感对勾（顿笔起笔 -> 厚重转折 -> 锐利收锋） -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M23.5,43.0 C27.0,38.8 33.8,39.8 38.0,44.4 C41.2,48.0 43.8,51.2 46.0,53.8 C54.8,42.5 66.8,29.8 81.2,21.5 C83.8,20.0 86.2,22.8 83.8,26.0 C72.0,40.0 60.8,53.2 51.2,64.2 C48.2,67.6 43.2,67.4 40.0,63.8 C34.8,58.0 29.2,52.6 24.0,48.4 C22.0,46.8 22.0,44.8 23.5,43.0 Z" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.6667"
+        android:scaleY="0.6667">
 
-    <!-- B2 霓虹冰蓝描边深色胶囊底座 -->
-    <path
-        android:fillColor="#FF0B162E"
-        android:pathData="M33,67 L75,67 A10,10 0 0,1 85,77 A10,10 0 0,1 75,87 L33,87 A10,10 0 0,1 23,77 A10,10 0 0,1 33,67 Z"
-        android:strokeColor="#FF38BDF8"
-        android:strokeWidth="2.6" />
+        <!-- B2 毛笔笔触感对勾 -->
+        <path
+            android:pathData="M26,45 C28.8,41.0 34.4,41.8 37.8,45.8 C41.0,49.4 43.6,52.5 46.2,55.2 C54.5,44.4 66.2,31.8 80.5,23.5 C82.8,22.2 84.8,24.6 82.4,27.5 C70.5,41.0 59.2,53.6 49.8,64.2 C47.0,67.2 42.8,67.0 40.0,63.8 C35.2,58.0 30.6,53.0 26.2,49.0 C24.6,47.5 24.6,46.2 26,45 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="84.8"
+                    android:endY="22.2"
+                    android:startX="24.6"
+                    android:startY="67.2"
+                    android:type="linear">
+                    <item android:color="#FFE0F2FE" android:offset="0" />
+                    <item android:color="#FFFFFFFF" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
 
-    <!-- HEAVY 粗体矢量字形: NEXT -->
-    <path
-        android:fillColor="#FFF0F9FF"
-        android:pathData="M30.5,71.5 L33.5,71.5 L33.5,82.5 L30.5,82.5 Z M36.5,71.5 L39.5,71.5 L39.5,82.5 L36.5,82.5 Z M30.5,71.5 L33.5,71.5 L39.5,82.5 L36.5,82.5 Z" />
-    <path
-        android:fillColor="#FFF0F9FF"
-        android:pathData="M42.5,71.5 L45.5,71.5 L45.5,82.5 L42.5,82.5 Z M45.0,71.5 L50.5,71.5 L50.5,74.2 L45.0,74.2 Z M45.0,75.7 L49.8,75.7 L49.8,78.3 L45.0,78.3 Z M45.0,79.8 L50.5,79.8 L50.5,82.5 L45.0,82.5 Z" />
-    <path
-        android:fillColor="#FFF0F9FF"
-        android:pathData="M53.5,71.5 L56.7,71.5 L63.5,82.5 L60.3,82.5 Z M60.3,71.5 L63.5,71.5 L56.7,82.5 L53.5,82.5 Z" />
-    <path
-        android:fillColor="#FFF0F9FF"
-        android:pathData="M66.5,71.5 L77.5,71.5 L77.5,74.3 L66.5,74.3 Z M70.4,74.0 L73.6,74.0 L73.6,82.5 L70.4,82.5 Z" />
+        <!-- B2 霓虹冰蓝描边深色胶囊底座 -->
+        <path
+            android:fillColor="#FF0B162E"
+            android:pathData="M34.5,68 L73.5,68 A9.5,9.5 0 0,1 83,77.5 A9.5,9.5 0 0,1 73.5,87 L34.5,87 A9.5,9.5 0 0,1 25,77.5 A9.5,9.5 0 0,1 34.5,68 Z"
+            android:strokeColor="#FF38BDF8"
+            android:strokeWidth="2.4" />
+
+        <!-- Segoe UI Black 900 矢量字形: NEXT -->
+        <path
+            android:fillColor="#FFE0F2FE"
+            android:pathData="M40.49,82.12 L37.24,77.66 Q36.85,77.13 36.60,76.71 L36.57,76.71 Q36.62,77.40 36.62,78.24 L36.62,82.12 L34.04,82.12 L34.04,72.88 L36.66,72.88 L39.79,77.12 Q39.85,77.21 39.93,77.32 Q40.02,77.43 40.10,77.55 Q40.18,77.68 40.26,77.80 Q40.33,77.91 40.37,78.01 L40.40,78.01 Q40.35,77.73 40.35,77.02 L40.35,72.88 L42.93,72.88 L42.93,82.12 L40.49,82.12 Z M46.55,82.12 L46.55,72.88 L52.30,72.88 L52.30,75.05 L49.33,75.05 L49.33,76.40 L52.12,76.40 L52.12,78.59 L49.33,78.59 L49.33,79.95 L52.51,79.95 L52.51,82.12 L46.55,82.12 Z M60.70,82.12 L59.56,79.59 Q59.45,79.35 59.40,79.13 Q59.37,78.90 59.36,78.74 L59.33,78.74 Q59.29,78.90 59.23,79.15 Q59.18,79.40 59.09,79.63 L58.03,82.12 L54.72,82.12 L57.48,77.51 L54.97,72.88 L58.33,72.88 L59.22,75.32 Q59.34,75.66 59.45,76.23 L59.48,76.23 Q59.58,75.60 59.72,75.30 L60.76,72.88 L63.86,72.88 L61.26,77.46 L63.98,82.12 L60.70,82.12 Z M71.35,75.05 L71.35,82.12 L68.56,82.12 L68.56,75.05 L65.98,75.05 L65.98,72.88 L73.96,72.88 L73.96,75.05 L71.35,75.05 Z" />
+    </group>
 </vector>
