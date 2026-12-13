@@ -367,7 +367,7 @@ fun ExtensionCenterScreen(
                                 assetPackManager.setPackEnabled(pack.id, enabled)
                                 val label = if (enabled) "已启用" else "已禁用"
                                 itemStatuses = itemStatuses + (pack.id to (true to label))
-                                statusMessage = "$label资源包「${pack.name}」"
+                                statusMessage = "${label}资源包「${pack.name}」"
                             }
                         },
                         onDelete = {
@@ -408,7 +408,7 @@ fun ExtensionCenterScreen(
                                 pluginManager.setEnabled(plugin.pluginId, enabled)
                                 val label = if (enabled) "已启用" else "已禁用"
                                 itemStatuses = itemStatuses + (plugin.pluginId to (true to label))
-                                statusMessage = "$label插件「${plugin.name}」"
+                                statusMessage = "${label}插件「${plugin.name}」"
                             }
                         },
                         onOpen = { onOpenPlugin(plugin.pluginId, "/") },
