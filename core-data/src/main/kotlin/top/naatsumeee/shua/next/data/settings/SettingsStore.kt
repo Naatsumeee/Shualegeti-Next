@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import top.naatsumeee.shua.next.contract.GraphSettings
 import top.naatsumeee.shua.next.contract.ReasoningEffort
+import top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource
 import top.naatsumeee.shua.next.contract.theme.UiStyle
 import top.naatsumeee.shua.next.data.model.JsonCodec
 
@@ -44,7 +45,9 @@ data class AppSettings(
     val showExtensionsTab: Boolean = true,
     val graphSettings: GraphSettings = GraphSettings(),
     /** 允许安装第三方来源插件（L3 自签或未签名包），默认关闭 */
-    val allowThirdPartyPlugins: Boolean = false
+    val allowThirdPartyPlugins: Boolean = false,
+    /** 更新与扩展首选下载源（Gitee / GitHub），不可用时自动切换另一源 */
+    val updateSource: PreferredMirrorSource = PreferredMirrorSource.GITEE
 )
 
 class SettingsStore(private val context: Context) {
@@ -69,6 +72,7 @@ class SettingsStore(private val context: Context) {
         val SHOW_EXTENSIONS_TAB = booleanPreferencesKey("show_extensions_tab")
         val GRAPH_SETTINGS = stringPreferencesKey("graph_settings")
         val ALLOW_THIRD_PARTY_PLUGINS = booleanPreferencesKey("allow_third_party_plugins")
+        val UPDATE_SOURCE = stringPreferencesKey("update_source")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -98,7 +102,8 @@ class SettingsStore(private val context: Context) {
             graphSettings = p[Keys.GRAPH_SETTINGS]?.let { raw ->
                 runCatching { JsonCodec.json.decodeFromString<GraphSettings>(raw).clamped() }.getOrNull()
             } ?: GraphSettings(),
-            allowThirdPartyPlugins = p[Keys.ALLOW_THIRD_PARTY_PLUGINS] ?: false
+            allowThirdPartyPlugins = p[Keys.ALLOW_THIRD_PARTY_PLUGINS] ?: false,
+            updateSource = PreferredMirrorSource.fromId(p[Keys.UPDATE_SOURCE])
         )
     }
 
@@ -129,4 +134,6 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[Keys.GRAPH_SETTINGS] = JsonCodec.json.encodeToString(v.clamped()) }
     suspend fun setAllowThirdPartyPlugins(v: Boolean) =
         context.dataStore.edit { it[Keys.ALLOW_THIRD_PARTY_PLUGINS] = v }
+    suspend fun setUpdateSource(v: PreferredMirrorSource) =
+        context.dataStore.edit { it[Keys.UPDATE_SOURCE] = v.id }
 }

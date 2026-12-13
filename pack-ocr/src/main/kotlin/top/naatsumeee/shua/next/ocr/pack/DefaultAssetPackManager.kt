@@ -46,7 +46,7 @@ class DefaultAssetPackManager(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
     private val packsState = MutableStateFlow(scanInstalledPacks())
@@ -179,7 +179,8 @@ class DefaultAssetPackManager(
             installDir = targetDir.absolutePath,
             verified = verified,
             name = manifest.name.ifBlank { manifest.id },
-            enabled = true
+            enabled = true,
+            sizeBytes = computePackSize(targetDir)
         )
         packsState.value = scanInstalledPacks()
         return info
@@ -226,11 +227,17 @@ class DefaultAssetPackManager(
                     installDir = dir.absolutePath,
                     verified = File(dir, "SIGNATURE").isFile,
                     name = m.name.ifBlank { m.id },
-                    enabled = !File(dir, DISABLED_MARKER).exists()
+                    enabled = !File(dir, DISABLED_MARKER).exists(),
+                    sizeBytes = computePackSize(dir)
                 )
             }.getOrNull()
         }.orEmpty()
     }
+
+    private fun computePackSize(dir: File): Long =
+        dir.walkTopDown()
+            .filter { it.isFile && it.name != DISABLED_MARKER }
+            .sumOf { it.length() }
 
     private fun verifyFileHashes(manifestSha: String, entries: Map<String, ByteArray>) {
         manifestSha.lineSequence()

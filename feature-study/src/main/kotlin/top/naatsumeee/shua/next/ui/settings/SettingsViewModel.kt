@@ -62,7 +62,9 @@ class SettingsViewModel(
         val showExtensionsTab: Boolean = true,
         val installedExtensionCount: Int = 0,
         val enabledExtensionCount: Int = 0,
-        val allowThirdPartyPlugins: Boolean = false
+        val allowThirdPartyPlugins: Boolean = false,
+        val updateSource: top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource =
+            top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource.GITEE
     )
 
     private val _ui = MutableStateFlow(UiState())
@@ -127,7 +129,8 @@ class SettingsViewModel(
                     reasoningEffort = it.reasoningEffort,
                     showKnowledgeTab = it.showKnowledgeTab,
                     showExtensionsTab = it.showExtensionsTab,
-                    allowThirdPartyPlugins = it.allowThirdPartyPlugins
+                    allowThirdPartyPlugins = it.allowThirdPartyPlugins,
+                    updateSource = it.updateSource
                 )
                 Haptics.setEnabled(it.hapticEnabled)
                 Haptics.setStrength(it.hapticStrength)
@@ -147,10 +150,14 @@ class SettingsViewModel(
         )
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val indexUrls = listOf(
-                    "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/raw/master/plugins-index.json",
-                    "https://cdn.jsdelivr.net/gh/Naatsumeee/Shualegeti-Next-Release@main/plugins-index.json",
-                    "https://raw.githubusercontent.com/Naatsumeee/Shualegeti-Next-Release/main/plugins-index.json"
+                val pref = _ui.value.updateSource
+                val indexUrls = top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy.prioritize(
+                    listOf(
+                        "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/raw/master/plugins-index.json",
+                        "https://cdn.jsdelivr.net/gh/Naatsumeee/Shualegeti-Next-Release@main/plugins-index.json",
+                        "https://raw.githubusercontent.com/Naatsumeee/Shualegeti-Next-Release/main/plugins-index.json"
+                    ),
+                    pref
                 )
                 val client = okhttp3.OkHttpClient.Builder()
                     .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
@@ -178,7 +185,10 @@ class SettingsViewModel(
                 } ?: error("未在索引中找到 RapidOCR 模型包")
                 var done = false
                 var lastErr: Throwable? = null
-                val orderedDownloads = top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy.prioritize(entry.downloads)
+                val orderedDownloads = top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy.prioritize(
+                    entry.downloads,
+                    _ui.value.updateSource
+                )
                 for (dlUrl in orderedDownloads) {
                     val srcLabel = top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy.sourceLabel(dlUrl)
                     val res = runCatching {
@@ -219,6 +229,8 @@ class SettingsViewModel(
     }
     fun setAllowThirdPartyPlugins(v: Boolean) =
         viewModelScope.launch { settingsStore.setAllowThirdPartyPlugins(v) }
+    fun setUpdateSource(v: top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource) =
+        viewModelScope.launch { settingsStore.setUpdateSource(v) }
     fun setSpeedSeconds(v: Int) = viewModelScope.launch { settingsStore.setSpeedSeconds(v) }
     fun setSanShengLiuBu(v: Boolean) = viewModelScope.launch { settingsStore.setSanShengLiuBu(v) }
     fun setParseConcurrency(v: Int) = viewModelScope.launch { settingsStore.setParseConcurrency(v) }
@@ -442,7 +454,7 @@ class SettingsViewModel(
         if (_update.value.checking) return
         _update.value = UpdateState(checking = true)
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { UpdateChecker.latest() } }.fold(
+            runCatching { withContext(Dispatchers.IO) { UpdateChecker.latest(_ui.value.updateSource) } }.fold(
                 onSuccess = { info ->
                     _update.value = UpdateState(checking = false)
                     if (

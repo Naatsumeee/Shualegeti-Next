@@ -86,6 +86,7 @@ import top.naatsumeee.shua.next.ui.theme.SemanticChip
 import top.naatsumeee.shua.next.ui.theme.serifTitle
 import top.naatsumeee.shua.next.ui.theme.shuaColors
 import top.naatsumeee.shua.next.ui.theme.themeSpec
+import top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource
 import top.naatsumeee.shua.next.contract.theme.UiStyle
 import top.naatsumeee.shua.next.ui.sound.Haptics
 import kotlin.math.roundToInt
@@ -225,6 +226,34 @@ fun SettingsScreen(
                             checked = ui.allowThirdPartyPlugins,
                             onCheckedChange = vm::setAllowThirdPartyPlugins
                         )
+                        DividerLine()
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "更新与扩展下载源",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                "优先从所选源获取更新与扩展包，不可用时自动切换另一源",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PreferredMirrorSource.entries.forEach { src ->
+                                    FilterChip(
+                                        selected = ui.updateSource == src,
+                                        onClick = {
+                                            Haptics.tap()
+                                            vm.setUpdateSource(src)
+                                        },
+                                        label = { Text(src.label) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

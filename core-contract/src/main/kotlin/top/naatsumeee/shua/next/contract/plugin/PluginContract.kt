@@ -120,16 +120,30 @@ data class PluginsIndex(
     val revokedPluginIds: List<String> = emptyList()
 )
 
+@Serializable
+enum class PreferredMirrorSource(val id: String, val label: String) {
+    GITEE("gitee", "Gitee"),
+    GITHUB("github", "GitHub");
+
+    companion object {
+        fun fromId(raw: String?): PreferredMirrorSource =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: GITEE
+    }
+}
+
 /**
- * 下载镜像优先级策略：国内环境默认优先 Gitee，其次 jsDelivr / 镜像代理，最后回退 GitHub。
+ * 下载镜像优先级策略：按用户首选源（Gitee / GitHub）排序，不可用时自动按顺序回退其他镜像。
  */
 object DownloadMirrorPolicy {
-    fun prioritize(urls: List<String>): List<String> =
+    fun prioritize(
+        urls: List<String>,
+        preferred: PreferredMirrorSource = PreferredMirrorSource.GITEE
+    ): List<String> =
         urls.asSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-            .sortedBy { priorityTier(it) }
+            .sortedBy { priorityTier(it, preferred) }
             .toList()
 
     fun sourceLabel(url: String): String {
@@ -142,12 +156,23 @@ object DownloadMirrorPolicy {
         }
     }
 
-    private fun priorityTier(url: String): Int {
+    private fun priorityTier(url: String, preferred: PreferredMirrorSource): Int {
         val lower = url.lowercase()
-        return when {
-            lower.contains("gitee.com") -> 0
-            lower.contains("jsdelivr.net") || lower.contains("ghproxy") || lower.contains("mirror") -> 1
-            else -> 2
+        val isGitee = lower.contains("gitee.com")
+        val isGithub = lower.contains("github.com") || lower.contains("githubusercontent.com")
+        val isRelay = lower.contains("jsdelivr.net") || lower.contains("ghproxy") || lower.contains("mirror")
+        return when (preferred) {
+            PreferredMirrorSource.GITEE -> when {
+                isGitee -> 0
+                isRelay -> 1
+                else -> 2
+            }
+            PreferredMirrorSource.GITHUB -> when {
+                isGithub -> 0
+                isRelay -> 1
+                isGitee -> 2
+                else -> 3
+            }
         }
     }
 }

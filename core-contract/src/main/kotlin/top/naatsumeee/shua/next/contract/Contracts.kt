@@ -157,7 +157,8 @@ data class InstalledPackInfo(
     val installDir: String,
     val verified: Boolean,
     val name: String = id,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val sizeBytes: Long = 0L
 )
 
 @Serializable

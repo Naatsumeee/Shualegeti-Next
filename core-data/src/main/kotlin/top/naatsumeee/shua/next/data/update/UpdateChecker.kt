@@ -15,6 +15,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy
+import top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource
 import java.util.concurrent.TimeUnit
 
 data class UpdateInfo(
@@ -117,19 +119,47 @@ object UpdateChecker {
         return "网络问题导致查询失败$suffix，请前往作者 @Natsume 抖音主页获取最新版本信息"
     }
 
-    fun latest(): UpdateInfo {
+    fun latest(preferred: PreferredMirrorSource = PreferredMirrorSource.GITEE): UpdateInfo {
         val failures = mutableListOf<String>()
-        for (source in MANIFEST_SOURCES) {
-            try {
-                return fetchManifest(source)
-            } catch (error: Throwable) {
-                failures += sourceFailure(source.name, error)
+        when (preferred) {
+            PreferredMirrorSource.GITEE -> {
+                for (source in MANIFEST_SOURCES) {
+                    try {
+                        return fetchManifest(source, preferred)
+                    } catch (error: Throwable) {
+                        failures += sourceFailure(source.name, error)
+                    }
+                }
+                try {
+                    return fetchGitHubApi()
+                } catch (error: Throwable) {
+                    failures += sourceFailure("GitHub API", error)
+                }
             }
-        }
-        try {
-            return fetchGitHubApi()
-        } catch (error: Throwable) {
-            failures += sourceFailure("GitHub API", error)
+            PreferredMirrorSource.GITHUB -> {
+                val githubFirst = listOf(
+                    UpdateSource("GitHub Raw", GITHUB_RAW_MANIFEST_URL),
+                    UpdateSource("jsDelivr", JSDELIVR_MANIFEST_URL),
+                    UpdateSource("Gitee", GITEE_MANIFEST_URL)
+                )
+                try {
+                    return fetchManifest(githubFirst[0], preferred)
+                } catch (error: Throwable) {
+                    failures += sourceFailure(githubFirst[0].name, error)
+                }
+                try {
+                    return fetchGitHubApi()
+                } catch (error: Throwable) {
+                    failures += sourceFailure("GitHub API", error)
+                }
+                for (source in githubFirst.drop(1)) {
+                    try {
+                        return fetchManifest(source, preferred)
+                    } catch (error: Throwable) {
+                        failures += sourceFailure(source.name, error)
+                    }
+                }
+            }
         }
         throw UpdateCheckException(
             statusCode = null,
@@ -138,7 +168,10 @@ object UpdateChecker {
         )
     }
 
-    internal fun parseManifest(raw: String): UpdateInfo {
+    internal fun parseManifest(
+        raw: String,
+        preferred: PreferredMirrorSource = PreferredMirrorSource.GITEE
+    ): UpdateInfo {
         val obj = json.parseToJsonElement(raw).jsonObject
         val schema = obj["schema"]?.jsonPrimitive?.intOrNull ?: 1
         require(schema == 1) { "不支持的 update.json schema: $schema" }
@@ -152,10 +185,11 @@ object UpdateChecker {
             ?.takeIf { it > 0 }
             ?: error("update.json 缺少有效 versionCode")
 
-        val downloads = when (val value = obj["downloads"] ?: obj["downloadUrls"]) {
+        val rawDownloads = when (val value = obj["downloads"] ?: obj["downloadUrls"]) {
             is JsonArray -> value.mapNotNull { it.jsonPrimitive.contentOrNull }
             else -> listOfNotNull(obj["downloadUrl"]?.jsonPrimitive?.contentOrNull)
         }.mapNotNull(::trustedDownloadUrl).distinct()
+        val downloads = DownloadMirrorPolicy.prioritize(rawDownloads, preferred)
         require(downloads.isNotEmpty()) { "update.json 没有可信下载地址" }
 
         val notes = when (val value = obj["notes"] ?: obj["changelog"]) {
@@ -183,7 +217,7 @@ object UpdateChecker {
         return url.toString()
     }
 
-    private fun fetchManifest(source: UpdateSource): UpdateInfo {
+    private fun fetchManifest(source: UpdateSource, preferred: PreferredMirrorSource): UpdateInfo {
         val request = Request.Builder()
             .url(source.url)
             .header("User-Agent", "ShuaGeLeTi-Android")
@@ -193,7 +227,7 @@ object UpdateChecker {
             if (!response.isSuccessful) {
                 throw UpdateCheckException(response.code, "${source.name} HTTP ${response.code}")
             }
-            return parseManifest(response.body?.string().orEmpty())
+            return parseManifest(response.body?.string().orEmpty(), preferred)
         }
     }
 

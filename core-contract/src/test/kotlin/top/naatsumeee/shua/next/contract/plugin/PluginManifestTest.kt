@@ -51,10 +51,16 @@ class PluginManifestTest {
             "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/releases/download/v1/demo.pack.zip",
             "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/releases/download/v1/demo.pack.zip"
         )
-        val ordered = DownloadMirrorPolicy.prioritize(urls)
-        assertEquals(3, ordered.size)
-        assertEquals("Gitee", DownloadMirrorPolicy.sourceLabel(ordered[0]))
-        assertEquals("jsDelivr", DownloadMirrorPolicy.sourceLabel(ordered[1]))
-        assertEquals("GitHub", DownloadMirrorPolicy.sourceLabel(ordered[2]))
+        val giteeFirst = DownloadMirrorPolicy.prioritize(urls, PreferredMirrorSource.GITEE)
+        assertEquals(3, giteeFirst.size)
+        assertEquals("Gitee", DownloadMirrorPolicy.sourceLabel(giteeFirst[0]))
+        assertEquals("jsDelivr", DownloadMirrorPolicy.sourceLabel(giteeFirst[1]))
+        assertEquals("GitHub", DownloadMirrorPolicy.sourceLabel(giteeFirst[2]))
+
+        val githubFirst = DownloadMirrorPolicy.prioritize(urls, PreferredMirrorSource.GITHUB)
+        assertEquals(3, githubFirst.size)
+        assertEquals("GitHub", DownloadMirrorPolicy.sourceLabel(githubFirst[0]))
+        assertEquals("jsDelivr", DownloadMirrorPolicy.sourceLabel(githubFirst[1]))
+        assertEquals("Gitee", DownloadMirrorPolicy.sourceLabel(githubFirst[2]))
     }
 }

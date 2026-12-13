@@ -3,7 +3,21 @@ package top.naatsumeee.shua.next.ui.extension
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,18 +46,22 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +77,7 @@ import top.naatsumeee.shua.next.contract.plugin.PluginIndexEntry
 import top.naatsumeee.shua.next.contract.plugin.PluginTrustLevel
 import top.naatsumeee.shua.next.contract.plugin.PluginType
 import top.naatsumeee.shua.next.contract.plugin.PluginsIndex
+import top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource
 import top.naatsumeee.shua.next.data.NextHost
 import top.naatsumeee.shua.next.data.db.InstalledPluginEntity
 import top.naatsumeee.shua.next.data.settings.AppSettings
@@ -71,6 +91,7 @@ import top.naatsumeee.shua.next.ui.theme.safeBottomPadding
 import top.naatsumeee.shua.next.ui.theme.safeTopPadding
 import top.naatsumeee.shua.next.ui.theme.serifTitle
 import top.naatsumeee.shua.next.ui.theme.shuaColors
+import java.util.Locale
 
 private data class InstallTaskUi(
     val id: String,
@@ -81,6 +102,12 @@ private data class InstallTaskUi(
     val bytesRead: Long = 0L,
     val totalBytes: Long = -1L
 )
+
+private sealed interface CatalogUiState {
+    data object Loading : CatalogUiState
+    data object Empty : CatalogUiState
+    data class Loaded(val version: Int, val entries: List<PluginIndexEntry>) : CatalogUiState
+}
 
 @Composable
 fun ExtensionCenterScreen(
@@ -100,6 +127,7 @@ fun ExtensionCenterScreen(
     val extra = shuaColors
 
     var catalog by remember { mutableStateOf<PluginsIndex?>(null) }
+    var catalogVersion by remember { mutableIntStateOf(0) }
     var indexSource by remember { mutableStateOf<String?>(null) }
     var loadingIndex by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -107,15 +135,16 @@ fun ExtensionCenterScreen(
     var itemStatuses by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
     var pendingSideloadBytes by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
 
-    fun refreshIndex() {
+    fun refreshIndex(preferred: PreferredMirrorSource = settings.updateSource) {
         if (loadingIndex) return
         loadingIndex = true
         scope.launch {
-            val res = pluginManager.fetchIndex()
+            val res = pluginManager.fetchIndex(preferred)
             res.fold(
                 onSuccess = { idx ->
                     catalog = idx
-                    indexSource = pluginManager.lastIndexSource ?: "Gitee"
+                    catalogVersion += 1
+                    indexSource = pluginManager.lastIndexSource ?: preferred.label
                 },
                 onFailure = { err -> statusMessage = "获取在线索引失败：${err.message}" }
             )
@@ -123,7 +152,7 @@ fun ExtensionCenterScreen(
         }
     }
 
-    LaunchedEffect(Unit) { refreshIndex() }
+    LaunchedEffect(settings.updateSource) { refreshIndex(settings.updateSource) }
 
     val localPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -182,7 +211,7 @@ fun ExtensionCenterScreen(
 
     fun startCatalogInstall(entry: PluginIndexEntry) {
         if (activeInstall != null) return
-        val orderedDownloads = DownloadMirrorPolicy.prioritize(entry.downloads)
+        val orderedDownloads = DownloadMirrorPolicy.prioritize(entry.downloads, settings.updateSource)
         if (orderedDownloads.isEmpty()) return
         val firstSource = DownloadMirrorPolicy.sourceLabel(orderedDownloads.first())
         activeInstall = InstallTaskUi(
@@ -197,7 +226,7 @@ fun ExtensionCenterScreen(
                 var ok = false
                 var lastErr: Throwable? = null
                 var usedSource = firstSource
-                for (url in orderedDownloads) {
+                for ((idx, url) in orderedDownloads.withIndex()) {
                     usedSource = DownloadMirrorPolicy.sourceLabel(url)
                     activeInstall = InstallTaskUi(
                         id = entry.id,
@@ -233,6 +262,15 @@ fun ExtensionCenterScreen(
                     }
                     if (res.isSuccess && ok) break
                     lastErr = res.exceptionOrNull()
+                    if (idx + 1 < orderedDownloads.size) {
+                        activeInstall = InstallTaskUi(
+                            id = entry.id,
+                            name = entry.name,
+                            sourceLabel = usedSource,
+                            stageText = "$usedSource 不可用，正在切换下一源…",
+                            progress = null
+                        )
+                    }
                 }
                 if (ok) {
                     val msg = "已通过 $usedSource 安装"
@@ -245,7 +283,7 @@ fun ExtensionCenterScreen(
                 }
             } else {
                 var usedSource = firstSource
-                val res = pluginManager.installFromEntry(entry) { src, stage, read, total ->
+                val res = pluginManager.installFromEntry(entry, settings.updateSource) { src, stage, read, total ->
                     usedSource = src
                     val frac = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
                     val stageLabel = when (stage) {
@@ -291,7 +329,7 @@ fun ExtensionCenterScreen(
             title = "扩展中心",
             onBack = onBack,
             actions = {
-                IconButton(onClick = { refreshIndex() }) {
+                IconButton(onClick = { refreshIndex(settings.updateSource) }) {
                     Icon(Icons.Filled.Refresh, contentDescription = "刷新索引")
                 }
                 IconButton(onClick = { localPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) {
@@ -362,6 +400,7 @@ fun ExtensionCenterScreen(
                 items(installedPacks, key = { "pack:${it.id}" }) { pack ->
                     InstalledPackCard(
                         pack = pack,
+                        modifier = Modifier.animateItem(),
                         onToggle = { enabled ->
                             scope.launch {
                                 assetPackManager.setPackEnabled(pack.id, enabled)
@@ -403,6 +442,7 @@ fun ExtensionCenterScreen(
                 items(installedPlugins, key = { "plugin:${it.pluginId}" }) { plugin ->
                     InstalledPluginCard(
                         plugin = plugin,
+                        modifier = Modifier.animateItem(),
                         onToggle = { enabled ->
                             scope.launch {
                                 pluginManager.setEnabled(plugin.pluginId, enabled)
@@ -438,62 +478,85 @@ fun ExtensionCenterScreen(
             }
 
             val entries = catalog?.plugins.orEmpty().distinctBy { it.id }
-            if (entries.isEmpty() && !loadingIndex) {
-                item(key = "empty:catalog") {
-                    PaperCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                "在线目录暂不可用，请检查网络或稍后重试。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedButton(onClick = { refreshIndex() }, shape = RoundedCornerShape(12.dp)) {
-                                Text("重新获取目录")
+            val catalogUiState: CatalogUiState = when {
+                loadingIndex && entries.isEmpty() -> CatalogUiState.Loading
+                entries.isEmpty() -> CatalogUiState.Empty
+                else -> CatalogUiState.Loaded(catalogVersion, entries)
+            }
+
+            item(key = "catalog:body") {
+                AnimatedContent(
+                    targetState = catalogUiState,
+                    transitionSpec = {
+                        (fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 10 }) togetherWith fadeOut(tween(140))
+                    },
+                    label = "catalogTransition"
+                ) { state ->
+                    when (state) {
+                        CatalogUiState.Loading -> CatalogLoadingSkeleton()
+                        CatalogUiState.Empty -> {
+                            PaperCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "在线目录暂不可用，请检查网络或稍后重试。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(
+                                        onClick = { refreshIndex(settings.updateSource) },
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text("重新获取目录")
+                                    }
+                                }
+                            }
+                        }
+                        is CatalogUiState.Loaded -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                state.entries.forEach { entry ->
+                                    val installedPack = if (entry.type == PluginType.ASSET_PACK) {
+                                        installedPacks.firstOrNull { it.id == entry.id }
+                                    } else null
+                                    val installedPlugin = if (entry.type != PluginType.ASSET_PACK) {
+                                        installedPlugins.firstOrNull { it.pluginId == entry.id }
+                                    } else null
+                                    val installedEnabled: Boolean? = installedPack?.enabled ?: installedPlugin?.enabled
+
+                                    CatalogEntryCard(
+                                        entry = entry,
+                                        installedEnabled = installedEnabled,
+                                        installTask = activeInstall?.takeIf { it.id == entry.id },
+                                        anyBusy = activeInstall != null,
+                                        itemStatus = itemStatuses[entry.id],
+                                        onInstall = { startCatalogInstall(entry) },
+                                        onToggleEnabled = { enable ->
+                                            scope.launch {
+                                                if (entry.type == PluginType.ASSET_PACK) {
+                                                    assetPackManager.setPackEnabled(entry.id, enable)
+                                                } else {
+                                                    pluginManager.setEnabled(entry.id, enable)
+                                                }
+                                                val label = if (enable) "已启用" else "已禁用"
+                                                itemStatuses = itemStatuses + (entry.id to (true to label))
+                                                statusMessage = "$label「${entry.name}」"
+                                            }
+                                        },
+                                        onDelete = {
+                                            scope.launch {
+                                                if (entry.type == PluginType.ASSET_PACK) {
+                                                    assetPackManager.uninstallPack(entry.id)
+                                                } else {
+                                                    pluginManager.uninstall(entry.id)
+                                                }
+                                                itemStatuses = itemStatuses - entry.id
+                                                statusMessage = "已删除「${entry.name}」"
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                items(entries, key = { "catalog:${it.id}" }) { entry ->
-                    val installedPack = if (entry.type == PluginType.ASSET_PACK) {
-                        installedPacks.firstOrNull { it.id == entry.id }
-                    } else null
-                    val installedPlugin = if (entry.type != PluginType.ASSET_PACK) {
-                        installedPlugins.firstOrNull { it.pluginId == entry.id }
-                    } else null
-                    val installedEnabled: Boolean? = installedPack?.enabled ?: installedPlugin?.enabled
-
-                    CatalogEntryCard(
-                        entry = entry,
-                        installedEnabled = installedEnabled,
-                        installTask = activeInstall?.takeIf { it.id == entry.id },
-                        anyBusy = activeInstall != null,
-                        itemStatus = itemStatuses[entry.id],
-                        onInstall = { startCatalogInstall(entry) },
-                        onToggleEnabled = { enable ->
-                            scope.launch {
-                                if (entry.type == PluginType.ASSET_PACK) {
-                                    assetPackManager.setPackEnabled(entry.id, enable)
-                                } else {
-                                    pluginManager.setEnabled(entry.id, enable)
-                                }
-                                val label = if (enable) "已启用" else "已禁用"
-                                itemStatuses = itemStatuses + (entry.id to (true to label))
-                                statusMessage = "$label「${entry.name}」"
-                            }
-                        },
-                        onDelete = {
-                            scope.launch {
-                                if (entry.type == PluginType.ASSET_PACK) {
-                                    assetPackManager.uninstallPack(entry.id)
-                                } else {
-                                    pluginManager.uninstall(entry.id)
-                                }
-                                itemStatuses = itemStatuses - entry.id
-                                statusMessage = "已删除「${entry.name}」"
-                            }
-                        }
-                    )
                 }
             }
         }
@@ -532,40 +595,102 @@ fun ExtensionCenterScreen(
     }
 }
 
+@Composable
+private fun CatalogLoadingSkeleton() {
+    val transition = rememberInfiniteTransition(label = "catalogSkeleton")
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.75f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseAlpha"
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        repeat(2) {
+            PaperCard(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.padding(14.dp).alpha(pulseAlpha),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.58f)
+                            .height(16.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        repeat(4) {
+                            Box(
+                                Modifier
+                                    .width(54.dp)
+                                    .height(20.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.9f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InstalledPackCard(
     pack: InstalledPackInfo,
+    modifier: Modifier = Modifier,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
     val extra = shuaColors
-    PaperCard(Modifier.fillMaxWidth()) {
+    val isDisabled = !pack.enabled
+    val contentAlpha by animateFloatAsState(if (isDisabled) 0.50f else 1f, tween(200), label = "packAlpha")
+    PaperCard(
+        modifier = modifier.fillMaxWidth(),
+        container = if (isDisabled) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surface,
+        borderColor = if (isDisabled) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f) else extra.creamLine
+    ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                pack.name.ifBlank { pack.id },
-                style = serifTitle(15.sp, FontWeight.Medium),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                SemanticChip("v${pack.version}", ChipTone.Neutral)
-                SemanticChip(
-                    if (pack.enabled) "已启用" else "已禁用",
-                    if (pack.enabled) ChipTone.Verdant else ChipTone.Amber
+            Column(Modifier.alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    pack.name.ifBlank { pack.id },
+                    style = serifTitle(15.sp, FontWeight.Medium),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                SemanticChip(if (pack.verified) "L1 官方" else "本地包", if (pack.verified) ChipTone.Verdant else ChipTone.Neutral)
-                pack.provides.forEach { SemanticChip(it, ChipTone.Brand) }
+                FixedMetaLine(
+                    version = pack.version,
+                    trustText = if (pack.verified) "L1 官方" else "本地包",
+                    trustTone = if (pack.verified) ChipTone.Verdant else ChipTone.Neutral,
+                    sizeBytes = pack.sizeBytes,
+                    kindText = "资源包"
+                )
+                if (pack.provides.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        pack.provides.forEach { SemanticChip(it, ChipTone.Brand) }
+                    }
+                }
+                Text(
+                    pack.id,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
             }
-            Text(
-                pack.id,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline
-            )
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -574,8 +699,8 @@ private fun InstalledPackCard(
                 TextButton(onClick = onDelete) {
                     Text("删除", color = extra.sage)
                 }
-                Spacer(Modifier.width(8.dp))
-                EnableToggleButton(enabled = pack.enabled, onToggle = onToggle)
+                Spacer(Modifier.weight(1f))
+                EnableSwitchControl(enabled = pack.enabled, onToggle = onToggle)
             }
         }
     }
@@ -585,37 +710,47 @@ private fun InstalledPackCard(
 @Composable
 private fun InstalledPluginCard(
     plugin: InstalledPluginEntity,
+    modifier: Modifier = Modifier,
     onToggle: (Boolean) -> Unit,
     onOpen: () -> Unit,
     onUninstall: () -> Unit
 ) {
     val extra = shuaColors
-    PaperCard(Modifier.fillMaxWidth()) {
+    val isDisabled = !plugin.enabled
+    val contentAlpha by animateFloatAsState(if (isDisabled) 0.50f else 1f, tween(200), label = "pluginAlpha")
+    PaperCard(
+        modifier = modifier.fillMaxWidth(),
+        container = if (isDisabled) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surface,
+        borderColor = if (isDisabled) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f) else extra.creamLine
+    ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                plugin.name,
-                style = serifTitle(15.sp, FontWeight.Medium),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                SemanticChip("v${plugin.version}", ChipTone.Neutral)
-                SemanticChip(
-                    if (plugin.enabled) "已启用" else "已禁用",
-                    if (plugin.enabled) ChipTone.Verdant else ChipTone.Amber
+            Column(Modifier.alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    plugin.name,
+                    style = serifTitle(15.sp, FontWeight.Medium),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                SemanticChip(trustLabel(plugin.trustLevel), trustTone(plugin.trustLevel))
-                SemanticChip(plugin.type, ChipTone.Brand)
+                FixedMetaLine(
+                    version = plugin.version,
+                    trustText = trustLabel(plugin.trustLevel),
+                    trustTone = trustTone(plugin.trustLevel),
+                    sizeBytes = 0L,
+                    kindText = "插件"
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SemanticChip(plugin.type, ChipTone.Brand)
+                }
+                Text(
+                    plugin.pluginId,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
             }
-            Text(
-                plugin.pluginId,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline
-            )
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -632,8 +767,8 @@ private fun InstalledPluginCard(
                 TextButton(onClick = onUninstall) {
                     Text("删除", color = extra.sage)
                 }
-                Spacer(Modifier.width(8.dp))
-                EnableToggleButton(enabled = plugin.enabled, onToggle = onToggle)
+                Spacer(Modifier.weight(1f))
+                EnableSwitchControl(enabled = plugin.enabled, onToggle = onToggle)
             }
         }
     }
@@ -652,50 +787,44 @@ private fun CatalogEntryCard(
     onDelete: () -> Unit
 ) {
     val extra = shuaColors
-    val preferredSource = remember(entry.downloads) {
-        DownloadMirrorPolicy.prioritize(entry.downloads)
-            .firstOrNull()
-            ?.let { DownloadMirrorPolicy.sourceLabel(it) }
-    }
-    PaperCard(Modifier.fillMaxWidth()) {
+    val isDisabled = installedEnabled == false
+    val contentAlpha by animateFloatAsState(if (isDisabled) 0.50f else 1f, tween(200), label = "catalogAlpha")
+    PaperCard(
+        modifier = Modifier.fillMaxWidth(),
+        container = if (isDisabled) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surface,
+        borderColor = if (isDisabled) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f) else extra.creamLine
+    ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                entry.name,
-                style = serifTitle(15.sp, FontWeight.Medium),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                SemanticChip("v${entry.version}", ChipTone.Neutral)
-                SemanticChip(trustLabel(entry.trustLevel.name), trustTone(entry.trustLevel.name))
-                if (installedEnabled != null) {
-                    SemanticChip(
-                        if (installedEnabled) "已安装 · 已启用" else "已安装 · 已禁用",
-                        if (installedEnabled) ChipTone.Verdant else ChipTone.Amber
+            Column(Modifier.alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    entry.name,
+                    style = serifTitle(15.sp, FontWeight.Medium),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FixedMetaLine(
+                    version = entry.version,
+                    trustText = trustLabel(entry.trustLevel.name),
+                    trustTone = trustTone(entry.trustLevel.name),
+                    sizeBytes = entry.sizeBytes,
+                    kindText = if (entry.type == PluginType.ASSET_PACK) "资源包" else "插件"
+                )
+                if (entry.provides.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        entry.provides.forEach { SemanticChip(it, ChipTone.Verdant) }
+                    }
+                }
+                if (entry.description.isNotBlank()) {
+                    Text(
+                        entry.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                SemanticChip(
-                    if (entry.type == PluginType.ASSET_PACK) "资源包" else entry.type.name,
-                    ChipTone.Brand
-                )
-                if (entry.sizeBytes > 0L) {
-                    val mb = entry.sizeBytes / (1024.0 * 1024.0)
-                    val label = if (mb >= 1.0) "%.1f MB".format(mb) else "${(entry.sizeBytes / 1024).coerceAtLeast(1)} KB"
-                    SemanticChip(label, ChipTone.Neutral)
-                }
-                preferredSource?.let { SemanticChip("默认源 $it", ChipTone.Neutral) }
-                entry.provides.forEach { SemanticChip(it, ChipTone.Verdant) }
-            }
-            if (entry.description.isNotBlank()) {
-                Text(
-                    entry.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
             if (installTask != null) {
@@ -738,8 +867,8 @@ private fun CatalogEntryCard(
                     ) {
                         Text(if (installTask != null) "安装中…" else "重装")
                     }
-                    Spacer(Modifier.width(8.dp))
-                    EnableToggleButton(
+                    Spacer(Modifier.weight(1f))
+                    EnableSwitchControl(
                         enabled = installedEnabled,
                         actionAllowed = !anyBusy,
                         onToggle = onToggleEnabled
@@ -759,42 +888,102 @@ private fun CatalogEntryCard(
 }
 
 @Composable
-private fun EnableToggleButton(
+private fun FixedMetaLine(
+    version: String,
+    trustText: String,
+    trustTone: ChipTone,
+    sizeBytes: Long,
+    kindText: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CompactPill("v$version", ChipTone.Neutral)
+        CompactPill(trustText, trustTone)
+        if (sizeBytes > 0L) {
+            CompactPill(formatSizeBytes(sizeBytes), ChipTone.Neutral)
+        }
+        CompactPill(kindText, ChipTone.Brand)
+    }
+}
+
+@Composable
+private fun CompactPill(text: String, tone: ChipTone) {
+    val extra = shuaColors
+    val (bg, fg) = when (tone) {
+        ChipTone.Neutral -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+        ChipTone.Brand -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        ChipTone.Sage -> extra.sageSoft to extra.sage
+        ChipTone.Amber -> extra.amberSoft to extra.amber
+        ChipTone.Verdant -> extra.verdantSoft to extra.verdant
+    }
+    val chipShape = RoundedCornerShape(extra.chipRadius)
+    Box(
+        Modifier
+            .clip(chipShape)
+            .background(bg)
+            .then(
+                if (extra.flatSurface) Modifier.border(0.75.dp, fg.copy(alpha = 0.35f), chipShape)
+                else Modifier
+            )
+            .padding(horizontal = 7.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun EnableSwitchControl(
     enabled: Boolean,
     actionAllowed: Boolean = true,
     onToggle: (Boolean) -> Unit
 ) {
-    if (enabled) {
-        OutlinedButton(
-            onClick = { onToggle(false) },
-            enabled = actionAllowed,
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Text("禁用")
-        }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = if (enabled) "已启用" else "已禁用",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) shuaColors.verdant else MaterialTheme.colorScheme.outline
+        )
+        Switch(
+            checked = enabled,
+            onCheckedChange = onToggle,
+            enabled = actionAllowed
+        )
+    }
+}
+
+private fun formatSizeBytes(sizeBytes: Long): String {
+    val mb = sizeBytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) {
+        String.format(Locale.US, "%.1f MB", mb)
     } else {
-        Button(
-            onClick = { onToggle(true) },
-            enabled = actionAllowed,
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Text("开启")
-        }
+        "${(sizeBytes / 1024).coerceAtLeast(1)} KB"
     }
 }
 
 private fun buildProgressDetail(task: InstallTaskUi): String {
     if (task.totalBytes > 0L && task.bytesRead > 0L) {
-        val readMb = task.bytesRead / (1024.0 * 1024.0)
-        val totalMb = task.totalBytes / (1024.0 * 1024.0)
-        return "${task.stageText}（%.1f / %.1f MB）".format(readMb, totalMb)
+        val readText = String.format(Locale.US, "%.1f", task.bytesRead / (1024.0 * 1024.0))
+        val totalText = String.format(Locale.US, "%.1f", task.totalBytes / (1024.0 * 1024.0))
+        return "${task.stageText}（$readText / $totalText MB）"
     }
     return task.stageText
 }
 
 private fun trustLabel(level: String): String = when (level) {
     PluginTrustLevel.OFFICIAL.name -> "L1 官方"
-    PluginTrustLevel.COMMUNITY_VERIFIED.name -> "L2 社区认证"
+    PluginTrustLevel.COMMUNITY_VERIFIED.name -> "L2 社区"
     else -> "L3 第三方"
 }
 

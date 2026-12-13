@@ -13,6 +13,7 @@ import top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy
 import top.naatsumeee.shua.next.contract.plugin.PluginIndexEntry
 import top.naatsumeee.shua.next.contract.plugin.PluginManifest
 import top.naatsumeee.shua.next.contract.plugin.PluginsIndex
+import top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource
 import top.naatsumeee.shua.next.data.db.AppDatabase
 import top.naatsumeee.shua.next.data.db.InstalledPluginEntity
 import top.naatsumeee.shua.next.data.settings.SettingsStore
@@ -64,9 +65,18 @@ class PluginManager(
 
     fun observeInstalled(): Flow<List<InstalledPluginEntity>> = pluginDao.observeAll()
 
-    suspend fun fetchIndex(): Result<PluginsIndex> = withContext(Dispatchers.IO) {
+    suspend fun fetchIndex(preferred: PreferredMirrorSource? = null): Result<PluginsIndex> = withContext(Dispatchers.IO) {
+        val pref = preferred ?: settingsStore.settings.first().updateSource
+        val orderedSources = when (pref) {
+            PreferredMirrorSource.GITEE -> INDEX_SOURCES
+            PreferredMirrorSource.GITHUB -> listOf(
+                INDEX_SOURCES[2],
+                INDEX_SOURCES[1],
+                INDEX_SOURCES[0]
+            )
+        }
         val errors = mutableListOf<String>()
-        for ((name, url) in INDEX_SOURCES) {
+        for ((name, url) in orderedSources) {
             try {
                 val req = Request.Builder().url(url).build()
                 client.newCall(req).execute().use { resp ->
@@ -90,12 +100,14 @@ class PluginManager(
 
     suspend fun installFromEntry(
         entry: PluginIndexEntry,
+        preferred: PreferredMirrorSource? = null,
         onProgress: ((sourceLabel: String, stage: String, bytesRead: Long, totalBytes: Long) -> Unit)? = null
     ): Result<InstalledPluginEntity> =
         withContext(Dispatchers.IO) {
             runCatching {
                 var lastErr: Throwable? = null
-                val orderedUrls = DownloadMirrorPolicy.prioritize(entry.downloads)
+                val pref = preferred ?: settingsStore.settings.first().updateSource
+                val orderedUrls = DownloadMirrorPolicy.prioritize(entry.downloads, pref)
                 for (url in orderedUrls) {
                     val src = DownloadMirrorPolicy.sourceLabel(url)
                     try {
