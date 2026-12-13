@@ -40,6 +40,7 @@ class DefaultAssetPackManager(
         const val CAPABILITY_PDF_FONTS_CN = "pdf.fonts.cn"
         const val RAPIDOCR_PACK_ID = "top.naatsumeee.pack.rapidocr-ppv5"
         const val CAPABILITY_RAPIDOCR_PPV5 = "ocr.rapidocr.ppv5"
+        private const val DISABLED_MARKER = ".disabled"
     }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -53,7 +54,7 @@ class DefaultAssetPackManager(
     override fun observeInstalledPacks(): Flow<List<InstalledPackInfo>> = packsState.asStateFlow()
 
     override suspend fun isCapabilityReady(capability: String): Boolean = withContext(Dispatchers.IO) {
-        scanInstalledPacks().any { capability in it.provides }
+        scanInstalledPacks().any { it.enabled && capability in it.provides }
     }
 
     override suspend fun resolveModelFile(packId: String, relativePath: String): String? =
@@ -61,6 +62,7 @@ class DefaultAssetPackManager(
             val clean = relativePath.replace('\\', '/').trimStart('/')
             if (clean.contains("..")) return@withContext null
             val packDir = File(AppStorage.packsDir(context), packId)
+            if (File(packDir, DISABLED_MARKER).exists()) return@withContext null
             val direct = File(packDir, clean)
             if (direct.isFile) return@withContext direct.absolutePath
             val underFiles = File(packDir, "files/$clean")
@@ -82,6 +84,8 @@ class DefaultAssetPackManager(
                 val body = resp.body ?: error("空响应体")
                 val total = body.contentLength()
                 var readTotal = 0L
+                var lastEmitBytes = 0L
+                var lastEmitMs = 0L
                 val buf = ByteArray(16 * 1024)
                 tempFile.outputStream().use { out ->
                     body.byteStream().use { input ->
@@ -90,13 +94,22 @@ class DefaultAssetPackManager(
                             if (n <= 0) break
                             out.write(buf, 0, n)
                             readTotal += n
-                            emit(PackDownloadProgress("", readTotal, total, "DOWNLOADING"))
+                            val now = System.currentTimeMillis()
+                            if (lastEmitBytes == 0L || readTotal - lastEmitBytes >= 64 * 1024 || now - lastEmitMs >= 100L) {
+                                lastEmitBytes = readTotal
+                                lastEmitMs = now
+                                emit(PackDownloadProgress("", readTotal, total, "DOWNLOADING"))
+                            }
                         }
                     }
+                }
+                if (readTotal != lastEmitBytes) {
+                    emit(PackDownloadProgress("", readTotal, total, "DOWNLOADING"))
                 }
             }
             emit(PackDownloadProgress("", tempFile.length(), tempFile.length(), "VERIFYING"))
             val bytes = tempFile.readBytes()
+            emit(PackDownloadProgress("", tempFile.length(), tempFile.length(), "EXTRACTING"))
             val info = installPackBytes(bytes, expectedSha256, requireOfficialSignature = true)
             emit(PackDownloadProgress(info.id, tempFile.length(), tempFile.length(), "DONE"))
         } catch (t: Throwable) {
@@ -164,10 +177,27 @@ class DefaultAssetPackManager(
             versionCode = manifest.versionCode,
             provides = manifest.provides,
             installDir = targetDir.absolutePath,
-            verified = verified
+            verified = verified,
+            name = manifest.name.ifBlank { manifest.id },
+            enabled = true
         )
         packsState.value = scanInstalledPacks()
         return info
+    }
+
+    override suspend fun setPackEnabled(packId: String, enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(!packId.contains("..") && !packId.contains('/')) { "非法 packId" }
+            val dir = File(AppStorage.packsDir(context), packId)
+            require(dir.isDirectory) { "资源包未安装: $packId" }
+            val marker = File(dir, DISABLED_MARKER)
+            if (enabled) {
+                if (marker.exists()) marker.delete()
+            } else {
+                if (!marker.exists()) marker.createNewFile()
+            }
+            packsState.value = scanInstalledPacks()
+        }
     }
 
     override suspend fun uninstallPack(packId: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -194,7 +224,9 @@ class DefaultAssetPackManager(
                     versionCode = m.versionCode,
                     provides = m.provides,
                     installDir = dir.absolutePath,
-                    verified = File(dir, "SIGNATURE").isFile
+                    verified = File(dir, "SIGNATURE").isFile,
+                    name = m.name.ifBlank { m.id },
+                    enabled = !File(dir, DISABLED_MARKER).exists()
                 )
             }.getOrNull()
         }.orEmpty()

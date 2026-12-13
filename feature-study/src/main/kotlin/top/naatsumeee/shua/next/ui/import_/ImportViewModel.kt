@@ -103,7 +103,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             container.assetPackManager.observeInstalledPacks().collect { packs ->
                 val ready = packs.any {
-                    top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_RAPIDOCR_PPV5 in it.provides
+                    it.enabled && top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_RAPIDOCR_PPV5 in it.provides
                 }
                 _state.value = _state.value.copy(rapidOcrReady = ready)
             }

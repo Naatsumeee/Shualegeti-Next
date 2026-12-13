@@ -42,4 +42,19 @@ class PluginManifestTest {
         val idx = json.decodeFromString<PluginsIndex>(indexRaw)
         assertTrue("bad.plugin" in idx.revokedPluginIds)
     }
+
+    @Test
+    fun prioritizesGiteeOverJsDelivrAndGitHub() {
+        val urls = listOf(
+            "https://github.com/Naatsumeee/Shualegeti-Next-Release/releases/download/v1/demo.pack.zip",
+            "https://cdn.jsdelivr.net/gh/Naatsumeee/Shualegeti-Next-Release@main/demo.pack.zip",
+            "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/releases/download/v1/demo.pack.zip",
+            "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/releases/download/v1/demo.pack.zip"
+        )
+        val ordered = DownloadMirrorPolicy.prioritize(urls)
+        assertEquals(3, ordered.size)
+        assertEquals("Gitee", DownloadMirrorPolicy.sourceLabel(ordered[0]))
+        assertEquals("jsDelivr", DownloadMirrorPolicy.sourceLabel(ordered[1]))
+        assertEquals("GitHub", DownloadMirrorPolicy.sourceLabel(ordered[2]))
+    }
 }

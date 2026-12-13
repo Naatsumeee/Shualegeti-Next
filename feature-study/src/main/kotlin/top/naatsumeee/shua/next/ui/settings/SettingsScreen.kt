@@ -26,9 +26,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
@@ -94,7 +96,10 @@ private const val CONTACT_EMAIL = "xu.tianhao@outlook.com"
 private const val PROJECT_URL = "https://github.com/Naatsumeee/Shualegeti-Next"
 
 @Composable
-fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
+fun SettingsScreen(
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    onOpenExtensions: () -> Unit = {}
+) {
     val vm: SettingsViewModel = viewModel()
     val providers by vm.providers.collectAsState()
     val ui by vm.ui.collectAsState()
@@ -162,6 +167,68 @@ fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+            // ================= 扩展与插件 =================
+            item { SectionLabel("扩展与插件") }
+            item {
+                PaperCard(Modifier.fillMaxWidth()) {
+                    Column {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    Haptics.tap()
+                                    onOpenExtensions()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Extension,
+                                contentDescription = null,
+                                tint = extra.terracotta,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "扩展中心",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    if (ui.installedExtensionCount > 0) {
+                                        "已安装 ${ui.installedExtensionCount} 项（已启用 ${ui.enabledExtensionCount} 项）· 点击管理或下载新扩展"
+                                    } else {
+                                        "按需下载字体包、OCR 模型与功能插件"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "进入扩展中心",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DividerLine()
+                        SettingSwitchRow(
+                            title = "主页底部显示「扩展」Tab",
+                            subtitle = "关闭后可随时从本栏「扩展中心」进入管理插件",
+                            checked = ui.showExtensionsTab,
+                            onCheckedChange = vm::setShowExtensionsTab
+                        )
+                        DividerLine()
+                        SettingSwitchRow(
+                            title = "允许第三方扩展 / 自签名插件 (L3)",
+                            subtitle = "关闭时仅允许官方签名 (L1) 与社区认证 (L2) 插件及资源包",
+                            checked = ui.allowThirdPartyPlugins,
+                            onCheckedChange = vm::setAllowThirdPartyPlugins
+                        )
+                    }
+                }
+            }
+
             // ================= 显示与反馈 =================
             item { SectionLabel("显示与反馈") }
             item {
@@ -636,21 +703,6 @@ fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
                                     )
                                 }
                             }
-                        }
-                        DividerLine()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("允许第三方扩展 / 自签名插件 (L3)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "关闭时仅允许官方签名 (L1) 与社区认证 (L2) 插件及资源包",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = ui.allowThirdPartyPlugins,
-                                onCheckedChange = vm::setAllowThirdPartyPlugins
-                            )
                         }
                     }
                 }

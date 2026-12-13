@@ -217,7 +217,7 @@ fun SemanticChip(
             )
             .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1, softWrap = false)
     }
 }
 

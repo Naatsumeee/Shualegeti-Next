@@ -155,7 +155,9 @@ data class InstalledPackInfo(
     val versionCode: Int,
     val provides: List<String>,
     val installDir: String,
-    val verified: Boolean
+    val verified: Boolean,
+    val name: String = id,
+    val enabled: Boolean = true
 )
 
 @Serializable
@@ -171,6 +173,7 @@ interface AssetPackManager {
     suspend fun isCapabilityReady(capability: String): Boolean
     suspend fun resolveModelFile(packId: String, relativePath: String): String?
     fun installPack(packUrl: String, expectedSha256: String, expectedSignature: String? = null): Flow<PackDownloadProgress>
+    suspend fun setPackEnabled(packId: String, enabled: Boolean): Result<Unit>
     suspend fun uninstallPack(packId: String): Result<Unit>
 }
 

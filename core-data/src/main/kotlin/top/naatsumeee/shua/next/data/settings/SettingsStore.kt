@@ -41,6 +41,7 @@ data class AppSettings(
     val reasoningEffort: ReasoningEffort = ReasoningEffort.LOW,
     val onboarded: Boolean = false,
     val showKnowledgeTab: Boolean = false,
+    val showExtensionsTab: Boolean = true,
     val graphSettings: GraphSettings = GraphSettings(),
     /** 允许安装第三方来源插件（L3 自签或未签名包），默认关闭 */
     val allowThirdPartyPlugins: Boolean = false
@@ -65,6 +66,7 @@ class SettingsStore(private val context: Context) {
         val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
         val ONBOARDED = booleanPreferencesKey("onboarded")
         val SHOW_KNOWLEDGE_TAB = booleanPreferencesKey("show_knowledge_tab")
+        val SHOW_EXTENSIONS_TAB = booleanPreferencesKey("show_extensions_tab")
         val GRAPH_SETTINGS = stringPreferencesKey("graph_settings")
         val ALLOW_THIRD_PARTY_PLUGINS = booleanPreferencesKey("allow_third_party_plugins")
     }
@@ -92,6 +94,7 @@ class SettingsStore(private val context: Context) {
             reasoningEffort = ReasoningEffort.fromName(p[Keys.REASONING_EFFORT]),
             onboarded = p[Keys.ONBOARDED] ?: false,
             showKnowledgeTab = p[Keys.SHOW_KNOWLEDGE_TAB] ?: false,
+            showExtensionsTab = p[Keys.SHOW_EXTENSIONS_TAB] ?: true,
             graphSettings = p[Keys.GRAPH_SETTINGS]?.let { raw ->
                 runCatching { JsonCodec.json.decodeFromString<GraphSettings>(raw).clamped() }.getOrNull()
             } ?: GraphSettings(),
@@ -121,6 +124,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setCustomAnswerPrompt(v: String) = context.dataStore.edit { it[Keys.CUSTOM_ANSWER_PROMPT] = v.take(8000) }
     suspend fun setReasoningEffort(v: ReasoningEffort) = context.dataStore.edit { it[Keys.REASONING_EFFORT] = v.name }
     suspend fun setShowKnowledgeTab(v: Boolean) = context.dataStore.edit { it[Keys.SHOW_KNOWLEDGE_TAB] = v }
+    suspend fun setShowExtensionsTab(v: Boolean) = context.dataStore.edit { it[Keys.SHOW_EXTENSIONS_TAB] = v }
     suspend fun setGraphSettings(v: GraphSettings) =
         context.dataStore.edit { it[Keys.GRAPH_SETTINGS] = JsonCodec.json.encodeToString(v.clamped()) }
     suspend fun setAllowThirdPartyPlugins(v: Boolean) =

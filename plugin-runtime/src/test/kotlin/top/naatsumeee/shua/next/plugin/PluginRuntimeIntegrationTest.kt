@@ -72,6 +72,7 @@ class PluginRuntimeIntegrationTest {
             override suspend fun resolveModelFile(packId: String, relativePath: String): String? = null
             override fun installPack(packUrl: String, expectedSha256: String, expectedSignature: String?) =
                 kotlinx.coroutines.flow.flowOf<PackDownloadProgress>()
+            override suspend fun setPackEnabled(packId: String, enabled: Boolean) = Result.success(Unit)
             override suspend fun uninstallPack(packId: String) = Result.success(Unit)
         }
         val stubAi = object : AiGateway {

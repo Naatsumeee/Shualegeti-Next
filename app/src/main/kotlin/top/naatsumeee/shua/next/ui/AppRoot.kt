@@ -170,22 +170,14 @@ object Routes {
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
-private val baseTabs = listOf(
-    Tab(Routes.BANKS, "题库", Icons.Filled.Folder),
-    Tab(Routes.WRONGBOOK, "错题本", Icons.Filled.Warning),
-    Tab(Routes.STATS, "统计", Icons.Filled.BarChart),
-    Tab(Routes.EXTENSIONS, "扩展", Icons.Filled.Extension),
-    Tab(Routes.SETTINGS, "设置", Icons.Filled.Settings)
-)
-
-private val withKnowledgeTabs = listOf(
-    Tab(Routes.BANKS, "题库", Icons.Filled.Folder),
-    Tab(Routes.KNOWLEDGE_TAB, "知识库", Icons.Filled.Hub),
-    Tab(Routes.WRONGBOOK, "错题本", Icons.Filled.Warning),
-    Tab(Routes.STATS, "统计", Icons.Filled.BarChart),
-    Tab(Routes.EXTENSIONS, "扩展", Icons.Filled.Extension),
-    Tab(Routes.SETTINGS, "设置", Icons.Filled.Settings)
-)
+private fun buildHomeTabs(showKnowledge: Boolean, showExtensions: Boolean): List<Tab> = buildList {
+    add(Tab(Routes.BANKS, "题库", Icons.Filled.Folder))
+    if (showKnowledge) add(Tab(Routes.KNOWLEDGE_TAB, "知识库", Icons.Filled.Hub))
+    add(Tab(Routes.WRONGBOOK, "错题本", Icons.Filled.Warning))
+    add(Tab(Routes.STATS, "统计", Icons.Filled.BarChart))
+    if (showExtensions) add(Tab(Routes.EXTENSIONS, "扩展", Icons.Filled.Extension))
+    add(Tab(Routes.SETTINGS, "设置", Icons.Filled.Settings))
+}
 
 @Composable
 private fun FloatingDock(tabs: List<DockTab>, currentRoute: String?, onSelect: (String) -> Unit) {
@@ -208,7 +200,9 @@ fun AppRoot(
     val scope = rememberCoroutineScope()
     val settings by remember { NextHost.container.settings.settings }
         .collectAsState(initial = AppSettings())
-    val activeTabs = if (settings.showKnowledgeTab) withKnowledgeTabs else baseTabs
+    val activeTabs = remember(settings.showKnowledgeTab, settings.showExtensionsTab) {
+        buildHomeTabs(settings.showKnowledgeTab, settings.showExtensionsTab)
+    }
     val activeDockTabs = remember(activeTabs) { activeTabs.map { DockTab(it.route, it.label, it.icon) } }
     val activeRoutes = remember(activeTabs) { activeTabs.map { it.route } }
 
@@ -441,10 +435,20 @@ fun AppRoot(
                 composable(Routes.EXTENSIONS) {
                     ExtensionCenterScreen(
                         contentPadding = PaddingValues(top = topInset),
+                        onBack = if (settings.showExtensionsTab) null else { { navController.popBackStack() } },
                         onOpenPlugin = ::openPlugin
                     )
                 }
-                composable(Routes.SETTINGS) { SettingsScreen(contentPadding = PaddingValues(top = topInset)) }
+                composable(Routes.SETTINGS) {
+                    SettingsScreen(
+                        contentPadding = PaddingValues(top = topInset),
+                        onOpenExtensions = {
+                            navController.navigate(Routes.EXTENSIONS) {
+                                launchSingleTop = true
+                            }
+                        }
+                    )
+                }
                 composable(Routes.SEARCH) {
                     SearchScreen(onBack = { navController.popBackStack() })
                 }

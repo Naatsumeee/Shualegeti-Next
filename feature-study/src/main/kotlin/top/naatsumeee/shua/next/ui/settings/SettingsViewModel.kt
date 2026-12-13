@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,6 +59,9 @@ class SettingsViewModel(
         val customAnswerPrompt: String = "",
         val reasoningEffort: top.naatsumeee.shua.next.contract.ReasoningEffort = top.naatsumeee.shua.next.contract.ReasoningEffort.LOW,
         val showKnowledgeTab: Boolean = false,
+        val showExtensionsTab: Boolean = true,
+        val installedExtensionCount: Int = 0,
+        val enabledExtensionCount: Int = 0,
         val allowThirdPartyPlugins: Boolean = false
     )
 
@@ -83,11 +87,24 @@ class SettingsViewModel(
 
     init {
         viewModelScope.launch {
-            container.assetPackManager.observeInstalledPacks().collect { packs ->
+            combine(
+                container.assetPackManager.observeInstalledPacks(),
+                db.pluginDao().observeAll()
+            ) { packs, plugins ->
                 val ready = packs.any {
-                    top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_RAPIDOCR_PPV5 in it.provides
+                    it.enabled && top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_RAPIDOCR_PPV5 in it.provides
                 }
-                _ui.value = _ui.value.copy(rapidOcrReady = ready)
+                Triple(
+                    ready,
+                    packs.size + plugins.size,
+                    packs.count { it.enabled } + plugins.count { it.enabled }
+                )
+            }.collect { (ready, total, enabled) ->
+                _ui.value = _ui.value.copy(
+                    rapidOcrReady = ready,
+                    installedExtensionCount = total,
+                    enabledExtensionCount = enabled
+                )
             }
         }
         viewModelScope.launch {
@@ -109,6 +126,7 @@ class SettingsViewModel(
                     customAnswerPrompt = it.customAnswerPrompt,
                     reasoningEffort = it.reasoningEffort,
                     showKnowledgeTab = it.showKnowledgeTab,
+                    showExtensionsTab = it.showExtensionsTab,
                     allowThirdPartyPlugins = it.allowThirdPartyPlugins
                 )
                 Haptics.setEnabled(it.hapticEnabled)
@@ -160,15 +178,17 @@ class SettingsViewModel(
                 } ?: error("未在索引中找到 RapidOCR 模型包")
                 var done = false
                 var lastErr: Throwable? = null
-                for (dlUrl in entry.downloads) {
+                val orderedDownloads = top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy.prioritize(entry.downloads)
+                for (dlUrl in orderedDownloads) {
+                    val srcLabel = top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy.sourceLabel(dlUrl)
                     val res = runCatching {
                         container.assetPackManager.installPack(dlUrl, entry.sha256, entry.signature).collect { prog ->
                             val frac = if (prog.totalBytes > 0L) {
                                 (prog.bytesRead.toFloat() / prog.totalBytes.toFloat()).coerceIn(0f, 1f)
                             } else 0f
                             val label = when (prog.stage) {
-                                "DOWNLOADING" -> "下载中 ${(frac * 100).toInt()}%"
-                                "VERIFYING" -> "正在校验 SHA-256 与 Ed25519 签名…"
+                                "DOWNLOADING" -> "$srcLabel 下载中 ${(frac * 100).toInt()}%"
+                                "VERIFYING" -> "$srcLabel 校验 SHA-256 与 Ed25519 签名…"
                                 "EXTRACTING" -> "正在解压模型文件…"
                                 "DONE" -> "RapidOCR 模型包已就绪"
                                 else -> prog.stage
@@ -238,6 +258,7 @@ class SettingsViewModel(
     fun setDarkMode(v: Boolean?) = viewModelScope.launch { settingsStore.setDarkMode(v) }
     fun setUiStyle(v: top.naatsumeee.shua.next.contract.theme.UiStyle) = viewModelScope.launch { settingsStore.setUiStyle(v) }
     fun setShowKnowledgeTab(v: Boolean) = viewModelScope.launch { settingsStore.setShowKnowledgeTab(v) }
+    fun setShowExtensionsTab(v: Boolean) = viewModelScope.launch { settingsStore.setShowExtensionsTab(v) }
 
     // ---- 本地学习数据管理 ----
 

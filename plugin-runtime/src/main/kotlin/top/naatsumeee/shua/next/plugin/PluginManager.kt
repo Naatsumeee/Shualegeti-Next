@@ -9,6 +9,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy
 import top.naatsumeee.shua.next.contract.plugin.PluginIndexEntry
 import top.naatsumeee.shua.next.contract.plugin.PluginManifest
 import top.naatsumeee.shua.next.contract.plugin.PluginsIndex
@@ -17,6 +18,7 @@ import top.naatsumeee.shua.next.data.db.InstalledPluginEntity
 import top.naatsumeee.shua.next.data.settings.SettingsStore
 import top.naatsumeee.shua.next.data.storage.AppStorage
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -56,6 +58,10 @@ class PluginManager(
     var cachedRevokedIds: Set<String> = emptySet()
         private set
 
+    @Volatile
+    var lastIndexSource: String? = null
+        private set
+
     fun observeInstalled(): Flow<List<InstalledPluginEntity>> = pluginDao.observeAll()
 
     suspend fun fetchIndex(): Result<PluginsIndex> = withContext(Dispatchers.IO) {
@@ -70,6 +76,7 @@ class PluginManager(
                     }
                     val body = resp.body?.string().orEmpty()
                     val index = json.decodeFromString(PluginsIndex.serializer(), body)
+                    lastIndexSource = name
                     cachedRevokedIds = index.revokedPluginIds.toSet()
                     enforceRevocations(cachedRevokedIds)
                     return@withContext Result.success(index)
@@ -81,17 +88,48 @@ class PluginManager(
         Result.failure(IllegalStateException("拉取扩展索引失败（${errors.joinToString("；")}）"))
     }
 
-    suspend fun installFromEntry(entry: PluginIndexEntry): Result<InstalledPluginEntity> =
+    suspend fun installFromEntry(
+        entry: PluginIndexEntry,
+        onProgress: ((sourceLabel: String, stage: String, bytesRead: Long, totalBytes: Long) -> Unit)? = null
+    ): Result<InstalledPluginEntity> =
         withContext(Dispatchers.IO) {
             runCatching {
                 var lastErr: Throwable? = null
-                for (url in entry.downloads) {
+                val orderedUrls = DownloadMirrorPolicy.prioritize(entry.downloads)
+                for (url in orderedUrls) {
+                    val src = DownloadMirrorPolicy.sourceLabel(url)
                     try {
+                        onProgress?.invoke(src, "DOWNLOADING", 0L, -1L)
                         val req = Request.Builder().url(url).build()
                         val bytes = client.newCall(req).execute().use { resp ->
                             if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                            resp.body?.bytes() ?: error("Empty response")
+                            val body = resp.body ?: error("Empty response")
+                            val total = body.contentLength()
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var readTotal = 0L
+                            var lastEmitBytes = 0L
+                            var lastEmitMs = 0L
+                            body.byteStream().use { input ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                    readTotal += n
+                                    val now = System.currentTimeMillis()
+                                    if (lastEmitBytes == 0L || readTotal - lastEmitBytes >= 64 * 1024 || now - lastEmitMs >= 100L) {
+                                        lastEmitBytes = readTotal
+                                        lastEmitMs = now
+                                        onProgress?.invoke(src, "DOWNLOADING", readTotal, total)
+                                    }
+                                }
+                            }
+                            if (readTotal != lastEmitBytes) {
+                                onProgress?.invoke(src, "DOWNLOADING", readTotal, total)
+                            }
+                            out.toByteArray()
                         }
+                        onProgress?.invoke(src, "VERIFYING", bytes.size.toLong(), bytes.size.toLong())
                         return@runCatching installFromBytes(
                             bytes = bytes,
                             expectedSha256 = entry.sha256,

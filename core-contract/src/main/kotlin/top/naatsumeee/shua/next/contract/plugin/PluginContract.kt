@@ -119,3 +119,35 @@ data class PluginsIndex(
     val plugins: List<PluginIndexEntry> = emptyList(),
     val revokedPluginIds: List<String> = emptyList()
 )
+
+/**
+ * 下载镜像优先级策略：国内环境默认优先 Gitee，其次 jsDelivr / 镜像代理，最后回退 GitHub。
+ */
+object DownloadMirrorPolicy {
+    fun prioritize(urls: List<String>): List<String> =
+        urls.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedBy { priorityTier(it) }
+            .toList()
+
+    fun sourceLabel(url: String): String {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("gitee.com") -> "Gitee"
+            lower.contains("jsdelivr.net") -> "jsDelivr"
+            lower.contains("github.com") || lower.contains("githubusercontent.com") -> "GitHub"
+            else -> "镜像"
+        }
+    }
+
+    private fun priorityTier(url: String): Int {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("gitee.com") -> 0
+            lower.contains("jsdelivr.net") || lower.contains("ghproxy") || lower.contains("mirror") -> 1
+            else -> 2
+        }
+    }
+}
