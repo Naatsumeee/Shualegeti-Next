@@ -72,6 +72,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val concurrency: Int = 4,
         /** 本次导入使用的 OCR 引擎 */
         val ocrEngine: String = top.naatsumeee.shua.next.data.settings.OcrEngine.ML_KIT,
+        val rapidOcrConcurrency: Int = 1,
+        val rapidOcrReady: Boolean = false,
         val ocrFingerprint: String? = null,
         val cachedOcrAt: Long? = null,
         val checkingOcrCache: Boolean = false,
@@ -99,12 +101,21 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch {
+            container.assetPackManager.observeInstalledPacks().collect { packs ->
+                val ready = packs.any {
+                    top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_RAPIDOCR_PPV5 in it.provides
+                }
+                _state.value = _state.value.copy(rapidOcrReady = ready)
+            }
+        }
+        viewModelScope.launch {
             val prefs = settings.settings.first()
             val providers = providerDao.observeAll().first()
             _state.value = _state.value.copy(
                 concurrency = prefs.parseConcurrency,
                 // 尊重设置页选的引擎，别把用户的选择覆盖成默认值
                 ocrEngine = prefs.ocrEngine,
+                rapidOcrConcurrency = prefs.rapidOcrConcurrency,
                 providersReady = providers.any { it.enabled }
             )
             // 自动恢复进行中的任务（切走/重开后回来自动续上）
@@ -508,7 +519,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 providerId = provider?.id,
                 concurrency = s.concurrency,
                 ocrEngine = ocrEngine,
-                ocrConcurrency = 1,
+                ocrConcurrency = if (ocrEngine == top.naatsumeee.shua.next.data.settings.OcrEngine.RAPID_OCR) {
+                    s.rapidOcrConcurrency
+                } else 1,
                 ocrFingerprint = s.ocrFingerprint,
                 reuseCachedOcr = s.reuseCachedOcr && s.cachedOcrAt != null,
                 imageBatchDir = batchDir

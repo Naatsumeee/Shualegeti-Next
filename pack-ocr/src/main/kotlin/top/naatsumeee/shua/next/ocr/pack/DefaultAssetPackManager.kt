@@ -38,6 +38,8 @@ class DefaultAssetPackManager(
         const val OFFICIAL_PUBLIC_KEY_BASE64 = "I60YJqwaSo8B+mZEFNtioo1FovNdPJdE506sH3pU5yY="
         const val PDF_FONTS_PACK_ID = "top.naatsumeee.pack.pdf-fonts-cn"
         const val CAPABILITY_PDF_FONTS_CN = "pdf.fonts.cn"
+        const val RAPIDOCR_PACK_ID = "top.naatsumeee.pack.rapidocr-ppv5"
+        const val CAPABILITY_RAPIDOCR_PPV5 = "ocr.rapidocr.ppv5"
     }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }

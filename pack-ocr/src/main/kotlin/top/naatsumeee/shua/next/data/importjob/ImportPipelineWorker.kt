@@ -200,7 +200,8 @@ class ImportPipelineWorker(
         val parseMode = inputData.getString(KEY_PARSE_MODE) ?: "ai"
         val providerId = inputData.getLong(KEY_PROVIDER_ID, -1L)
         val concurrency = inputData.getInt(KEY_CONCURRENCY, 4).coerceIn(1, 8)
-        val ocrEngine = "mlkit"
+        val ocrEngine = inputData.getString(KEY_OCR_ENGINE) ?: top.naatsumeee.shua.next.data.settings.OcrEngine.ML_KIT
+        val ocrConcurrency = inputData.getInt(KEY_OCR_CONCURRENCY, 1).coerceIn(1, 4)
         val ocrFingerprint = inputData.getString(KEY_OCR_FINGERPRINT).orEmpty()
         val reuseCachedOcr = inputData.getBoolean(KEY_REUSE_CACHED_OCR, true)
         val extractImages = inputData.getBoolean(KEY_EXTRACT_IMAGES, false)
@@ -239,7 +240,21 @@ class ImportPipelineWorker(
                     }
                     cachedText
                 } else {
-                    val ocr = top.naatsumeee.shua.next.data.ocr.MlKitOcrEngine()
+                    val detPath = if (ocrEngine == top.naatsumeee.shua.next.data.settings.OcrEngine.RAPID_OCR) {
+                        top.naatsumeee.shua.next.data.NextHost.container.assetPackManager.resolveModelFile(
+                            top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.RAPIDOCR_PACK_ID,
+                            "ch_PP-OCRv5_det_mobile.onnx"
+                        )
+                    } else null
+                    val ocr: top.naatsumeee.shua.next.data.ocr.OcrProvider = if (detPath != null) {
+                        top.naatsumeee.shua.next.data.ocr.RapidOcrEngine(
+                            context = applicationContext,
+                            modelDir = java.io.File(detPath).parentFile!!,
+                            concurrency = ocrConcurrency
+                        )
+                    } else {
+                        top.naatsumeee.shua.next.data.ocr.MlKitOcrEngine()
+                    }
                     try {
                         val ingestor = DocumentIngestor(applicationContext, ocr).apply {
                             this.extractImages = extractImages

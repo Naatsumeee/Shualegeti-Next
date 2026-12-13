@@ -1,0 +1,29 @@
+{
+  "buildFiles": [
+    "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\src\\main\\cpp\\CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "E:\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+      "-C",
+      "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\.cxx\\RelWithDebInfo\\301ri6m3\\armeabi-v7a",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "E:\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+    "-C",
+    "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\.cxx\\RelWithDebInfo\\301ri6m3\\armeabi-v7a",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "RapidOcr::@6890427a1f51a3e7e1df": {
+      "artifactName": "RapidOcr",
+      "abi": "armeabi-v7a",
+      "output": "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\build\\intermediates\\cxx\\RelWithDebInfo\\301ri6m3\\obj\\armeabi-v7a\\libRapidOcr.so",
+      "runtimeFiles": [
+        "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\src\\main\\jniLibs\\armeabi-v7a\\libonnxruntime.so"
+      ]
+    }
+  }
+}

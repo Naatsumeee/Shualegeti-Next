@@ -427,13 +427,30 @@ fun ImportScreen(
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("OCR 引擎", style = serifTitle(15.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
-                                SemanticChip("ML Kit", ChipTone.Brand)
+                                SemanticChip(
+                                    if (state.ocrEngine == "rapidocr" && state.rapidOcrReady) {
+                                        "RapidOCR · ${state.rapidOcrConcurrency} 路"
+                                    } else {
+                                        "ML Kit"
+                                    },
+                                    ChipTone.Brand
+                                )
                             }
-                            Text(
-                                "当前使用内置 ML Kit 中文离线识别；更多 OCR/扫描能力可通过扩展中心安装插件扩展。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (state.rapidOcrReady) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    EngineTab("ML Kit · 快", state.ocrEngine == "mlkit", Modifier.weight(1f)) { vm.setOcrEngine("mlkit") }
+                                    EngineTab("RapidOCR · 准", state.ocrEngine == "rapidocr", Modifier.weight(1f)) { vm.setOcrEngine("rapidocr") }
+                                }
+                            } else {
+                                Text(
+                                    "当前使用内置 ML Kit 中文离线识别；可在「设置 → 识别与性能」或「扩展中心」下载 RapidOCR 模型包。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                                     when {
                                         state.checkingOcrCache -> Row(
                                             verticalAlignment = Alignment.CenterVertically

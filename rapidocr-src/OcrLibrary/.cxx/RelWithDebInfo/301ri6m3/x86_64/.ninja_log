@@ -1,0 +1,13 @@
+# ninja log v5
+22	3762	8188743442258569	CMakeFiles/RapidOcr.dir/src/OcrResultUtils.cpp.o	933b66c6164ac875
+0	3872	8188743443381944	CMakeFiles/RapidOcr.dir/src/BitmapUtils.cpp.o	fe3742d02a0c2647
+58	4182	8188743446366711	CMakeFiles/RapidOcr.dir/src/main.cpp.o	421411c05ae53b9d
+14	4672	8188743451244625	CMakeFiles/RapidOcr.dir/src/AngleNet.cpp.o	449b217661853b8c
+38	4781	8188743452439223	CMakeFiles/RapidOcr.dir/src/OcrLite.cpp.o	f4e4a0c92265d048
+88	5007	8188743454662463	CMakeFiles/RapidOcr.dir/src/DbNet.cpp.o	987c0ed6dba55af5
+78	5012	8188743454727643	CMakeFiles/RapidOcr.dir/src/DocumentScanner.cpp.o	ae451ba4a5cdd0bd
+66	5116	8188743455818310	CMakeFiles/RapidOcr.dir/src/LayoutNet.cpp.o	d38b263b8a823c19
+7	5382	8188743458506975	CMakeFiles/RapidOcr.dir/src/CrnnNet.cpp.o	757b5e53d0d3e9e7
+29	5832	8188743463009886	CMakeFiles/RapidOcr.dir/src/OcrUtils.cpp.o	5c40109dda98e66e
+47	6790	8188743472481805	CMakeFiles/RapidOcr.dir/src/clipper.cpp.o	d228c5d3b6c4f897
+6790	7071	8188743475404183	E:/Projects/Shualegeti-Next/rapidocr-src/OcrLibrary/build/intermediates/cxx/RelWithDebInfo/301ri6m3/obj/x86_64/libRapidOcr.so	711205ede461b93f

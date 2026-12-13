@@ -1,0 +1,1 @@
+E:\Projects\Shualegeti-Next\rapidocr-src\OcrLibrary\src\main\cpp\CMakeLists.txt

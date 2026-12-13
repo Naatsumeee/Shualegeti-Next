@@ -108,6 +108,43 @@ object LayoutAnalyzer {
 
     fun analyze(bitmap: Bitmap): PageLayout = PageLayout.NONE
 
+    fun analyze(engine: com.benjaminwan.ocrlibrary.LayoutEngine?, bitmap: Bitmap): PageLayout {
+        if (engine == null || !engine.available) return PageLayout.NONE
+        val rows = runCatching { engine.detect(bitmap, SCORE_THRESH) }.getOrNull()
+            ?: return PageLayout.NONE
+        if (rows.isEmpty()) return PageLayout.NONE
+
+        val w = bitmap.width
+        val h = bitmap.height
+        val regions = rows.mapNotNull { r ->
+            if (r.size < 6) return@mapNotNull null
+            val label = engine.labelName(r[0].toInt())
+            val x1 = r[2].toInt().coerceIn(0, w)
+            val y1 = r[3].toInt().coerceIn(0, h)
+            val x2 = r[4].toInt().coerceIn(0, w)
+            val y2 = r[5].toInt().coerceIn(0, h)
+            if (x2 - x1 < 4 || y2 - y1 < 4) return@mapNotNull null
+            LayoutRegion(label, Box(x1, y1, x2, y2), r[1])
+        }
+        if (regions.isEmpty()) return PageLayout.NONE
+
+        val cuts = emptyList<Int>()
+        val noise = regions.filter {
+            it.isNoise && (it.box.centerY < h * 0.12f || it.box.centerY > h * 0.88f)
+        }.map { it.box }
+        val figures = buildMergedFigureBoxes(regions, w, h, noise)
+
+        return PageLayout(
+            regions = regions,
+            columnCuts = cuts,
+            tableBoxes = regions.filter { it.isTable }.map { it.box },
+            formulaBoxes = regions.filter { it.isFormula }.map { it.box },
+            noiseBoxes = noise,
+            figureBoxes = figures,
+            analyzed = true
+        )
+    }
+
     private fun boxIntersectionArea(a: Box, b: Box): Long {
         val ix1 = maxOf(a.left, b.left)
         val iy1 = maxOf(a.top, b.top)

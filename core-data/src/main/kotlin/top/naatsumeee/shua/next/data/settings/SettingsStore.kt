@@ -20,10 +20,12 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 /** OCR 引擎选项（Next 底座默认保留轻量 ML Kit，高精度模型后续通过 AssetPack 扩展） */
 object OcrEngine {
     const val ML_KIT = "mlkit"
+    const val RAPID_OCR = "rapidocr"
 }
 
 data class AppSettings(
     val ocrEngine: String = OcrEngine.ML_KIT,
+    val rapidOcrConcurrency: Int = 1,
     val speedModeSeconds: Int = 2,
     val sanShengLiuBu: Boolean = false,
     val parseConcurrency: Int = 4,
@@ -47,6 +49,7 @@ data class AppSettings(
 class SettingsStore(private val context: Context) {
     private object Keys {
         val OCR_ENGINE = stringPreferencesKey("ocr_engine")
+        val RAPID_OCR_CONCURRENCY = intPreferencesKey("rapid_ocr_concurrency")
         val SPEED_SECONDS = intPreferencesKey("speed_seconds")
         val SAN_SHENG = booleanPreferencesKey("san_sheng_liu_bu")
         val PARSE_CONCURRENCY = intPreferencesKey("parse_concurrency")
@@ -69,6 +72,7 @@ class SettingsStore(private val context: Context) {
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
         AppSettings(
             ocrEngine = p[Keys.OCR_ENGINE] ?: OcrEngine.ML_KIT,
+            rapidOcrConcurrency = (p[Keys.RAPID_OCR_CONCURRENCY] ?: 1).coerceIn(1, 4),
             speedModeSeconds = (p[Keys.SPEED_SECONDS] ?: 2).coerceIn(1, 10),
             sanShengLiuBu = p[Keys.SAN_SHENG] ?: false,
             parseConcurrency = (p[Keys.PARSE_CONCURRENCY] ?: 4).coerceIn(1, 8),
@@ -96,6 +100,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setOcrEngine(v: String) = context.dataStore.edit { it[Keys.OCR_ENGINE] = v }
+    suspend fun setRapidOcrConcurrency(v: Int) = context.dataStore.edit { it[Keys.RAPID_OCR_CONCURRENCY] = v.coerceIn(1, 4) }
     suspend fun setSpeedSeconds(v: Int) = context.dataStore.edit { it[Keys.SPEED_SECONDS] = v.coerceIn(1, 10) }
     suspend fun setSanShengLiuBu(v: Boolean) = context.dataStore.edit { it[Keys.SAN_SHENG] = v }
     suspend fun setParseConcurrency(v: Int) = context.dataStore.edit { it[Keys.PARSE_CONCURRENCY] = v.coerceIn(1, 8) }

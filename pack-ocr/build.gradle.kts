@@ -30,6 +30,7 @@ android {
 dependencies {
     api(project(":core-contract"))
     api(project(":core-data"))
+    implementation(project(":ocrlibrary"))
     api(libs.mlkit.text.chinese)
     api(libs.pdfbox.android)
     api(libs.androidx.work.runtime)

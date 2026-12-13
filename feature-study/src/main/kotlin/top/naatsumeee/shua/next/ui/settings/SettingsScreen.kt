@@ -588,9 +588,55 @@ fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
                         OcrOption(
                             selected = ui.ocrEngine == OcrEngine.ML_KIT,
                             title = "ML Kit（内置轻量）",
-                            desc = "离线免费，速度快，印刷体效果好；更多高精度 OCR 能力可在扩展中心安装插件扩展",
+                            desc = "离线免费，速度快，印刷体效果好",
                             onClick = { vm.setOcrEngine(OcrEngine.ML_KIT) }
                         )
+                        OcrOption(
+                            selected = ui.ocrEngine == OcrEngine.RAPID_OCR,
+                            title = if (ui.rapidOcrReady) "RapidOCR PP-OCRv5（已安装插件）" else "RapidOCR PP-OCRv5（按需模型包 ~20 MB）",
+                            desc = "PP-OCRv5 + PP-DocLayout-S 版面分析，双栏/扫描件识别更准",
+                            onClick = {
+                                if (ui.rapidOcrReady) vm.setOcrEngine(OcrEngine.RAPID_OCR)
+                                else vm.downloadRapidOcrPack()
+                            }
+                        )
+                        if (!ui.rapidOcrReady) {
+                            if (ui.downloadingRapidOcr) {
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { ui.rapidOcrProgress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            ui.rapidOcrStatus?.let { msg ->
+                                Text(msg, style = MaterialTheme.typography.labelSmall, color = extra.terracottaDeep)
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = vm::downloadRapidOcrPack,
+                                enabled = !ui.downloadingRapidOcr,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (ui.downloadingRapidOcr) "正在下载 RapidOCR 模型包…" else "一键下载 RapidOCR 模型包")
+                            }
+                        } else if (ui.ocrEngine == OcrEngine.RAPID_OCR) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "RapidOCR 扫描页并发",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MonoText("${ui.rapidOcrConcurrency} 路", color = extra.terracotta)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                (1..4).forEach { lanes ->
+                                    FilterChip(
+                                        selected = ui.rapidOcrConcurrency == lanes,
+                                        onClick = { vm.setRapidOcrConcurrency(lanes) },
+                                        label = { Text("$lanes 路") }
+                                    )
+                                }
+                            }
+                        }
                         DividerLine()
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {

@@ -39,6 +39,11 @@ class SettingsViewModel(
 
     data class UiState(
         val ocrEngine: String = OcrEngine.ML_KIT,
+        val rapidOcrConcurrency: Int = 1,
+        val rapidOcrReady: Boolean = false,
+        val downloadingRapidOcr: Boolean = false,
+        val rapidOcrProgress: Float = 0f,
+        val rapidOcrStatus: String? = null,
         val speedSeconds: Int = 2,
         val sanShengLiuBu: Boolean = false,
         val parseConcurrency: Int = 4,
@@ -78,9 +83,18 @@ class SettingsViewModel(
 
     init {
         viewModelScope.launch {
+            container.assetPackManager.observeInstalledPacks().collect { packs ->
+                val ready = packs.any {
+                    top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_RAPIDOCR_PPV5 in it.provides
+                }
+                _ui.value = _ui.value.copy(rapidOcrReady = ready)
+            }
+        }
+        viewModelScope.launch {
             settingsStore.settings.collect {
-                _ui.value = UiState(
+                _ui.value = _ui.value.copy(
                     ocrEngine = it.ocrEngine,
+                    rapidOcrConcurrency = it.rapidOcrConcurrency,
                     speedSeconds = it.speedModeSeconds,
                     sanShengLiuBu = it.sanShengLiuBu,
                     parseConcurrency = it.parseConcurrency,
@@ -105,6 +119,84 @@ class SettingsViewModel(
     }
 
     fun setOcrEngine(v: String) = viewModelScope.launch { settingsStore.setOcrEngine(v) }
+    fun setRapidOcrConcurrency(v: Int) = viewModelScope.launch { settingsStore.setRapidOcrConcurrency(v) }
+    fun downloadRapidOcrPack() {
+        if (_ui.value.downloadingRapidOcr) return
+        _ui.value = _ui.value.copy(
+            downloadingRapidOcr = true,
+            rapidOcrProgress = 0f,
+            rapidOcrStatus = "正在获取 RapidOCR 模型索引…"
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val indexUrls = listOf(
+                    "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/raw/master/plugins-index.json",
+                    "https://cdn.jsdelivr.net/gh/Naatsumeee/Shualegeti-Next-Release@main/plugins-index.json",
+                    "https://raw.githubusercontent.com/Naatsumeee/Shualegeti-Next-Release/main/plugins-index.json"
+                )
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val jsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+                var index: top.naatsumeee.shua.next.contract.plugin.PluginsIndex? = null
+                for (u in indexUrls) {
+                    val parsed = runCatching {
+                        val req = okhttp3.Request.Builder().url(u).build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            jsonParser.decodeFromString<top.naatsumeee.shua.next.contract.plugin.PluginsIndex>(
+                                resp.body?.string().orEmpty()
+                            )
+                        }
+                    }.getOrNull()
+                    if (parsed != null) {
+                        index = parsed
+                        break
+                    }
+                }
+                val entry = index?.plugins?.firstOrNull {
+                    it.id == top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.RAPIDOCR_PACK_ID
+                } ?: error("未在索引中找到 RapidOCR 模型包")
+                var done = false
+                var lastErr: Throwable? = null
+                for (dlUrl in entry.downloads) {
+                    val res = runCatching {
+                        container.assetPackManager.installPack(dlUrl, entry.sha256, entry.signature).collect { prog ->
+                            val frac = if (prog.totalBytes > 0L) {
+                                (prog.bytesRead.toFloat() / prog.totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                            val label = when (prog.stage) {
+                                "DOWNLOADING" -> "下载中 ${(frac * 100).toInt()}%"
+                                "VERIFYING" -> "正在校验 SHA-256 与 Ed25519 签名…"
+                                "EXTRACTING" -> "正在解压模型文件…"
+                                "DONE" -> "RapidOCR 模型包已就绪"
+                                else -> prog.stage
+                            }
+                            _ui.value = _ui.value.copy(rapidOcrProgress = frac, rapidOcrStatus = label)
+                            if (prog.stage == "DONE") done = true
+                        }
+                    }
+                    if (res.isSuccess && done) break
+                    lastErr = res.exceptionOrNull()
+                }
+                if (!done) throw (lastErr ?: IllegalStateException("RapidOCR 模型包下载失败"))
+            }.onSuccess {
+                settingsStore.setOcrEngine(OcrEngine.RAPID_OCR)
+                _ui.value = _ui.value.copy(
+                    rapidOcrReady = true,
+                    downloadingRapidOcr = false,
+                    rapidOcrProgress = 1f,
+                    rapidOcrStatus = "RapidOCR 模型包已就绪，已切换为默认引擎"
+                )
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    downloadingRapidOcr = false,
+                    rapidOcrStatus = "下载失败：${err.message}"
+                )
+            }
+        }
+    }
     fun setAllowThirdPartyPlugins(v: Boolean) =
         viewModelScope.launch { settingsStore.setAllowThirdPartyPlugins(v) }
     fun setSpeedSeconds(v: Int) = viewModelScope.launch { settingsStore.setSpeedSeconds(v) }

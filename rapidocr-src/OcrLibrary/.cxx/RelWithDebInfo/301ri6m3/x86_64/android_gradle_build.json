@@ -1,0 +1,40 @@
+{
+  "buildFiles": [
+    "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\src\\main\\cpp\\CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "E:\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+      "-C",
+      "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\.cxx\\RelWithDebInfo\\301ri6m3\\x86_64",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "E:\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+    "-C",
+    "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\.cxx\\RelWithDebInfo\\301ri6m3\\x86_64",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "RapidOcr::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "x86_64",
+      "artifactName": "RapidOcr",
+      "output": "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\build\\intermediates\\cxx\\RelWithDebInfo\\301ri6m3\\obj\\x86_64\\libRapidOcr.so",
+      "runtimeFiles": [
+        "E:\\Projects\\Shualegeti-Next\\rapidocr-src\\OcrLibrary\\src\\main\\jniLibs\\x86_64\\libonnxruntime.so"
+      ]
+    }
+  },
+  "toolchains": {
+    "toolchain": {
+      "cCompilerExecutable": "E:\\Android\\Sdk\\ndk\\27.0.12077973\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang.exe",
+      "cppCompilerExecutable": "E:\\Android\\Sdk\\ndk\\27.0.12077973\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang++.exe"
+    }
+  },
+  "cFileExtensions": [],
+  "cppFileExtensions": [
+    "cpp"
+  ]
+}
