@@ -38,6 +38,7 @@ dependencies {
     api(project(":core-llm"))
     api(project(":core-ui"))
     api(project(":pack-ocr"))
+    implementation(project(":ocrlibrary"))
 
     api(libs.androidx.navigation.compose)
     api(libs.androidx.lifecycle.viewmodel.compose)

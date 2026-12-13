@@ -1335,7 +1335,6 @@ private fun AboutCard(
         SponsorDialog(onDismiss = { showSponsor = false })
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
     updateInfo?.let { info ->
         UpdateAvailableDialog(
             info = info,
