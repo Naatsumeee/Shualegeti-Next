@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Echo Test</title>
+  <style>
+    body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: var(--shua-bg, #f7f4ec); color: var(--shua-text, #1c1b19); }
+    .card { background: var(--shua-surface, #fffdf8); border: 1px solid var(--shua-border, #e2ded0); border-radius: var(--shua-radius, 12px); padding: 14px; }
+    button { background: var(--shua-primary, #d97757); color: var(--shua-on-primary, #fff); border: none; border-radius: 8px; padding: 8px 14px; font-weight: 600; }
+    pre { white-space: pre-wrap; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h3>Echo 诊断插件</h3>
+    <button onclick="runDiag()">运行 HostBridge 诊断</button>
+    <pre id="out">点击按钮测试 JSON-RPC 2.0 桥接...</pre>
+  </div>
+  <script>
+    async function runDiag() {
+      const out = document.getElementById('out');
+      try {
+        const info = await ShuaHost.call('host.getInfo');
+        const theme = await ShuaHost.call('host.getThemeTokens');
+        const banks = await ShuaHost.call('data.listBanks');
+        await ShuaHost.call('storage.kvSet', { key: 'lastCheck', valueJson: JSON.stringify(Date.now()) });
+        const kv = await ShuaHost.call('storage.kvGet', { key: 'lastCheck' });
+        out.textContent = JSON.stringify({ info, themeStyle: theme.styleId, bankCount: banks.length, kv }, null, 2);
+      } catch (e) {
+        out.textContent = 'ERR: ' + JSON.stringify(e);
+      }
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,682 @@
+package top.naatsumeee.shua.next.data.ingest
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import top.naatsumeee.shua.next.data.ocr.MlKitOcrEngine
+import top.naatsumeee.shua.next.data.ocr.OcrBlock
+import top.naatsumeee.shua.next.data.parse.MarkdownToText
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.max
+
+/** 提取进度回调 */
+data class IngestProgress(
+    val stage: String,     // "extract" / "ocr"
+    val current: Int,
+    val total: Int,
+    val message: String
+)
+
+internal class OrderedPageAccumulator(firstPage: Int, prefix: String) {
+    private val pending = HashMap<Int, String>()
+    private var nextPage = firstPage
+    private val text = StringBuilder(prefix)
+
+    /** 返回本次连续推进到的最后一页；没有填上缺口时返回 null。 */
+    fun put(page: Int, pageText: String): Int? {
+        pending[page] = pageText
+        var flushed: Int? = null
+        while (pending.containsKey(nextPage)) {
+            val current = pending.remove(nextPage).orEmpty()
+            if (text.isNotEmpty() && text.last() != '\n') text.appendLine()
+            text.appendLine("[[PG:$nextPage]]")
+            text.appendLine(current)
+            flushed = nextPage
+            nextPage++
+        }
+        return flushed
+    }
+
+    fun snapshot(): String = text.toString()
+}
+
+private data class RenderedPdfPage(val page: Int, val bitmap: Bitmap)
+private data class RecognizedPdfPage(val page: Int, val text: String)
+
+internal data class PdfTextLayer(
+    val totalPages: Int,
+    val textByPage: Map<Int, String>
+)
+
+/**
+ * 统一文档入口：根据 Uri 与扩展名分流到 docx / PDF / Markdown / 纯文本 / 图片五条路径，
+ * 全部产出纯文本。
+ */
+class DocumentIngestor(
+    private val context: Context,
+    private val ocrEngine: top.naatsumeee.shua.next.data.ocr.OcrProvider = top.naatsumeee.shua.next.data.ocr.MlKitOcrEngine()
+) {
+
+    /** Whether this ingest actually invoked OCR (as opposed to a text layer). */
+    var usedOcr: Boolean = false
+        private set
+
+    /**
+     * 每完成一页 OCR 就回调一次（页码从 1 起 + 当前累计文本）。
+     *
+     * 47 页扫描件在真机上要跑十几分钟，一旦进程被杀，早先的实现**整段作废**：
+     * OCR 结果只存在内存里的 StringBuilder，`raw_<jobId>.txt` 要等全部页跑完才写。
+     * 用户看到的就是「跑很久突然回到原点」。现在逐页落盘，续跑时跳过已完成的页。
+     */
+    var onPageDone: ((page: Int, partial: String) -> Unit)? = null
+
+    /** 续跑起点：此页码**之前**的页已经落盘，从 `page` 开始（1 起）。 */
+    var resumeFrom: Int = 1
+
+    /** 续跑时已经落盘的那部分文本 */
+    var resumePrefix: String = ""
+
+    /** 是否提取题目配图（PDF 高清渲染 + 版面裁切 / Word 媒体提取）；默认关闭 */
+    var extractImages: Boolean = false
+
+    /** 提取出来的配图暂存目录（由调用方指定，通常为 AppStorage.importQuestionImagesDir） */
+    var imageOutputDir: java.io.File? = null
+
+    suspend fun ingest(
+        uri: Uri,
+        onProgress: suspend (IngestProgress) -> Unit = {}
+    ): String = withContext(Dispatchers.IO) {
+        val name = queryDisplayName(uri) ?: ""
+        val mime = context.contentResolver.getType(uri)
+        val metadata = IngestFormatResolver.fromMetadata(name, mime)
+        when (metadata) {
+            IngestFormatResolver.Format.DOCX -> extractDocx(uri)
+            IngestFormatResolver.Format.PDF -> ingestPdf(uri, onProgress)
+            IngestFormatResolver.Format.LEGACY_DOC ->
+                throw IllegalArgumentException("暂不支持旧版 .doc，请在 Word 中另存为 .docx 后导入")
+            IngestFormatResolver.Format.MARKDOWN -> extractPlainText(uri, true, onProgress)
+            IngestFormatResolver.Format.TEXT -> extractPlainText(uri, false, onProgress)
+            IngestFormatResolver.Format.IMAGE -> ingestImage(uri, onProgress)
+            else -> {
+                // 云盘/无扩展名：读一小段文件头再兜底。文本不能被误送进 OCR。
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalArgumentException("无法读取文件")
+                when (val detected = IngestFormatResolver.fromBytes(bytes)) {
+                    IngestFormatResolver.Format.DOCX -> DocxTextExtractor.extract(bytes)
+                    IngestFormatResolver.Format.PDF -> {
+                        // 已读出的字节不能直接交给 PdfRenderer；把 URI 重新走 PDF 路径。
+                        ingestPdf(uri, onProgress)
+                    }
+                    IngestFormatResolver.Format.MARKDOWN ->
+                        extractPlainTextBytes(bytes, true, onProgress)
+                    IngestFormatResolver.Format.TEXT ->
+                        extractPlainTextBytes(bytes, false, onProgress)
+                    IngestFormatResolver.Format.IMAGE -> ingestImage(uri, onProgress)
+                    else -> throw IllegalArgumentException(IngestFormatResolver.unsupportedMessage(name))
+                }
+            }
+        }
+    }
+
+    /**
+     * Markdown / 纯文本直接读取：不走 OCR，也不做 PDF 那种逐页标记。
+     * Markdown 先做一次结构降级（详见 [MarkdownToText]），把 `## 章节`、`**粗体**`、
+     * 表格竖线、围栏代码块交给下游解析器能吃的形态；LaTeX 数学区原样保留。
+     */
+    private suspend fun extractPlainText(
+        uri: Uri,
+        asMarkdown: Boolean,
+        onProgress: suspend (IngestProgress) -> Unit
+    ): String {
+        onProgress(IngestProgress("extract", 1, 1, if (asMarkdown) "读取 Markdown 文本" else "读取文本文件"))
+        val raw = readTextUtf8(uri)
+        if (raw.isBlank()) throw IllegalArgumentException("文件中没有可读文本")
+        return if (asMarkdown) MarkdownToText.normalize(raw) else raw
+    }
+
+    private suspend fun extractPlainTextBytes(
+        bytes: ByteArray,
+        asMarkdown: Boolean,
+        onProgress: suspend (IngestProgress) -> Unit
+    ): String {
+        onProgress(IngestProgress("extract", 1, 1, if (asMarkdown) "读取 Markdown 文本" else "读取文本文件"))
+        val raw = TextDecoder.decode(bytes)
+        if (raw.isBlank()) throw IllegalArgumentException("文件中没有可读文本")
+        return if (asMarkdown) MarkdownToText.normalize(raw) else raw
+    }
+
+    private fun readTextUtf8(uri: Uri): String {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalArgumentException("无法读取文件")
+        // 不能直接 String(bytes, UTF_8)：Windows 上的 .txt/.md 多为 GBK，
+        // 按 UTF-8 硬解会得到成片 U+FFFD，表现为「文字完全错乱」的乱码。
+        // TextDecoder 先看 BOM，再严格试 UTF-8，最后回退 GB18030，并顺带剥掉 BOM。
+        return TextDecoder.decode(bytes)
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+        }
+    }.getOrNull()
+
+    // ---------- docx：zip + XML 文本抽取 ----------
+
+    private fun extractDocx(uri: Uri): String {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("无法读取文件")
+        return try {
+            input.use { stream -> extractDocxBytes(stream.readBytes()) }
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalArgumentException("docx 解析失败：${e.message ?: e.javaClass.simpleName}", e)
+        }
+    }
+
+    /**
+     * 纯函数入口：从 docx 的 zip 字节提取正文。
+     *
+     * 这样做有两个目的：
+     * 1. 不依赖 Android `ContentResolver`，可以在纯 JVM 单测里把真实 docx 跑一遍；
+     * 2. 出错时把「文件损坏 / 不是 zip / 缺少 document.xml」区分开，界面上能看到
+     *    可行动的原因，而不是统一一句「没有找到文本内容」。
+     */
+    internal fun extractDocxBytes(bytes: ByteArray): String {
+        val dir = imageOutputDir
+        return if (extractImages && dir != null) {
+            DocxTextExtractor.extractWithImages(bytes) { ext, imgBytes ->
+                saveTempImageBytes(imgBytes, ext, dir)
+            }
+        } else {
+            DocxTextExtractor.extract(bytes)
+        }
+    }
+
+    /** 纯字节入口：只返回 `word/document.xml`，供 JVM 单测与本体复用。 */
+    internal fun extractDocxDocumentXml(bytes: ByteArray): ByteArray? = DocxTextExtractor.readDocumentXml(bytes)
+
+    // ---------- PDF：文字页直接抽文本，扫描页 OCR ----------
+
+    private suspend fun ingestPdf(uri: Uri, onProgress: suspend (IngestProgress) -> Unit): String {
+        PDFBoxResourceLoader.init(context.applicationContext)
+        val file = cachePdf(uri)
+
+        // 临时 PDF 必须保证删除：中途 OCR 抛异常时也要落到 finally，否则缓存会一直涨
+        try {
+            // 第一遍：PDFBox 只用来抽「有文字层」的页，单次打开 PDF 同时拿到总页数与文字层。
+            val textLayer = runCatching { extractPdfTextLayer(file, resumeFrom) }
+                .getOrElse {
+                    file.delete()
+                    throw IllegalArgumentException("无法打开 PDF：${it.message}", it)
+                }
+            val total = textLayer.totalPages
+            val textByPage = textLayer.textByPage
+            val startPage = resumeFrom.coerceIn(1, total + 1)
+            val accumulator = OrderedPageAccumulator(startPage, resumePrefix)
+            val pagesToOcr = mutableListOf<Int>()
+            val digitalPagesNeedFigures = mutableListOf<Pair<Int, String>>()
+            var lastFlushed: Int? = null
+
+            // 先把能用文字层读出的页放入有序缓冲。它们即使排在后段，也会等前面的
+            // OCR 页补齐后才真正落盘，断点文件永远不会出现中间缺页。
+            for (i in startPage..total) {
+                val pageText = textByPage[i].orEmpty().trim()
+                if (pageText.length >= 20 && !TextDecoder.looksGarbled(pageText)) {
+                    if (extractImages && imageOutputDir != null) {
+                        digitalPagesNeedFigures += i to pageText
+                    } else {
+                        onProgress(IngestProgress("extract", i, total, "读取第 $i/$total 页"))
+                        accumulator.put(i, pageText)?.let { lastFlushed = it }
+                    }
+                } else {
+                    pagesToOcr += i
+                }
+            }
+            if (digitalPagesNeedFigures.isNotEmpty()) {
+                val pfd = android.os.ParcelFileDescriptor.open(
+                    file, android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                ) ?: throw IllegalArgumentException("无法打开 PDF 渲染器")
+                try {
+                    val renderer = PdfRenderer(pfd)
+                    try {
+                        for ((pageIdx, pageText) in digitalPagesNeedFigures) {
+                            onProgress(IngestProgress("extract", pageIdx, total, "读取第 $pageIdx/$total 页（提取配图）"))
+                            val enriched = extractDigitalPdfPageWithImages(renderer, pageIdx, pageText)
+                            accumulator.put(pageIdx, enriched)?.let { lastFlushed = it }
+                        }
+                    } finally {
+                        renderer.close()
+                    }
+                } finally {
+                    pfd.close()
+                }
+            }
+            fun persistContiguous() {
+                lastFlushed?.let { page ->
+                    onPageDone?.invoke(page, accumulator.snapshot())
+                    lastFlushed = null
+                }
+            }
+            persistContiguous()
+
+            if (pagesToOcr.isNotEmpty()) {
+                usedOcr = true
+                onProgress(
+                    IngestProgress(
+                        "ocr", 0, total,
+                        if (ocrEngine.displayLanes > 1) {
+                            "RapidOCR 已启动 ${ocrEngine.displayLanes} 路并行识别"
+                        } else {
+                            "准备识别扫描页"
+                        }
+                    )
+                )
+                val pfd = android.os.ParcelFileDescriptor.open(
+                    file, android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                ) ?: throw IllegalArgumentException("无法打开 PDF 渲染器")
+                try {
+                    val renderer = try {
+                        PdfRenderer(pfd)
+                    } catch (t: Throwable) {
+                        pfd.close()
+                        throw IllegalArgumentException("无法打开 PDF：${t.message}", t)
+                    }
+                    try {
+                        ocrPdfPages(
+                            renderer = renderer,
+                            pages = pagesToOcr,
+                            startPage = startPage,
+                            total = total,
+                            accumulator = accumulator,
+                            onProgress = onProgress,
+                            onFlushed = { page ->
+                                onPageDone?.invoke(page, accumulator.snapshot())
+                            }
+                        )
+                    } finally {
+                        renderer.close()
+                    }
+                } finally {
+                    pfd.close()
+                }
+            }
+            val result = accumulator.snapshot()
+            if (result.isBlank()) throw IllegalArgumentException("PDF 中没有可识别的内容")
+            return result
+        } finally {
+            file.delete()
+        }
+    }
+
+    /**
+     * 用 PDFBox 抽出各页文字层，返回 `页码(1 起) → 文本`。
+     *
+     * **整本只解析一次**：早先是在 1..total 的循环里对 EACH 页做
+     * `stripper.startPage/endPage + getText(doc)`，一次导入相当于把整份 PDF
+     * 走 total 遍。47 页扫描件上这就是「导入极慢」的主要来源。
+     */
+    private fun extractPdfTextLayer(file: java.io.File, resumeFrom: Int = 1): PdfTextLayer {
+        val out = HashMap<Int, String>()
+        var total = 0
+        com.tom_roush.pdfbox.pdmodel.PDDocument.load(file).use { doc ->
+            total = doc.numberOfPages
+            val start = resumeFrom.coerceIn(1, total + 1)
+            if (start <= total) {
+                val stripper = PDFTextStripper()
+                stripper.sortByPosition = true
+                for (i in start..total) {
+                    stripper.startPage = i
+                    stripper.endPage = i
+                    out[i] = runCatching { stripper.getText(doc) }.getOrDefault("")
+                }
+            }
+        }
+        return PdfTextLayer(totalPages = total, textByPage = out)
+    }
+
+    private fun cachePdf(uri: Uri): java.io.File {
+        val target = top.naatsumeee.shua.next.data.storage.AppStorage.newIngestPdf(context)
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { input.copyTo(it) }
+            } ?: throw IllegalArgumentException("无法读取 PDF")
+        } catch (e: Throwable) {
+            target.delete()
+            throw e
+        }
+        return target
+    }
+
+    /**
+     * 单 PdfRenderer 负责顺序渲染，固定数量 worker 负责并行 OCR。
+     *
+     * 页面通道容量为 0：渲染线程只有在有空闲 OCR worker 时才创建下一张位图，
+     * 不会为了追求并发先把整本 PDF 渲成位图塞进内存。结果通道由单一 writer
+     * 消费，并只在连续页都完成时推进 raw 与断点侧车。
+     */
+    private suspend fun ocrPdfPages(
+        renderer: PdfRenderer,
+        pages: List<Int>,
+        startPage: Int,
+        total: Int,
+        accumulator: OrderedPageAccumulator,
+        onProgress: suspend (IngestProgress) -> Unit,
+        onFlushed: (Int) -> Unit
+    ) = coroutineScope {
+        val lanes = ocrEngine.concurrency.coerceIn(1, pages.size.coerceAtLeast(1))
+        val rendered = Channel<RenderedPdfPage>(Channel.RENDEZVOUS)
+        val recognized = Channel<RecognizedPdfPage>(lanes)
+
+        val writer = launch {
+            for (result in recognized) {
+                accumulator.put(result.page, result.text)?.let { flushed ->
+                    onProgress(
+                        IngestProgress(
+                            "ocr",
+                            (flushed - startPage + 1).coerceAtLeast(1),
+                            total,
+                            if (ocrEngine.displayLanes > 1) {
+                                "RapidOCR 已完成 ${flushed - startPage + 1}/$total 页（${ocrEngine.displayLanes} 路）"
+                            } else {
+                                "OCR 第 $flushed/$total 页"
+                            }
+                        )
+                    )
+                    onFlushed(flushed)
+                }
+            }
+        }
+
+        val workers = List(lanes) {
+            launch(Dispatchers.Default) {
+                for (page in rendered) {
+                    try {
+                        val text = try {
+                            // PDF 渲染页方向固定正向，关闭 AngleNet 方向分类以节省每行一次推理
+                            val res = ocrEngine.recognize(page.bitmap, detectOrientation = false)
+                            cropFiguresAndRebuildText(page.bitmap, res)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            val hint = if (ocrEngine.displayLanes > 1) {
+                                "RapidOCR 并行识别失败，请到设置把 OCR 并发调回 1 路后重试"
+                            } else {
+                                "OCR 识别失败"
+                            }
+                            throw IllegalStateException("$hint：${t.message ?: t.javaClass.simpleName}", t)
+                        }
+                        recognized.send(RecognizedPdfPage(page.page, text))
+                    } finally {
+                        page.bitmap.recycle()
+                    }
+                }
+            }
+        }
+
+        try {
+            for (pageIndex in pages) {
+                if (pageIndex - 1 >= renderer.pageCount) {
+                    throw IllegalStateException("PDF 页数不一致：无法渲染第 $pageIndex 页")
+                }
+                rendered.send(RenderedPdfPage(pageIndex, renderPdfPage(renderer, pageIndex)))
+            }
+            rendered.close()
+            workers.joinAll()
+        } finally {
+            rendered.close()
+            recognized.close()
+        }
+        writer.join()
+    }
+
+    private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int): Bitmap =
+        renderer.openPage(pageIndex - 1).use { page ->
+            // 开启配图提取时用 1800px 宽保证裁切清晰度，默认 1400px 兼顾速度与内存。
+            val targetWidth = if (extractImages) 1800f else 1400f
+            val scale = max(2f, targetWidth / page.width)
+            Bitmap.createBitmap(
+                (page.width * scale).toInt(), (page.height * scale).toInt(),
+                Bitmap.Config.ARGB_8888
+            ).also { bitmap ->
+                bitmap.eraseColor(android.graphics.Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            }
+        }
+
+    private fun cropFiguresAndRebuildText(
+        bitmap: Bitmap,
+        result: top.naatsumeee.shua.next.data.ocr.OcrPageResult
+    ): String {
+        val dir = imageOutputDir
+        if (!extractImages || dir == null || result.layout.figureBoxes.isEmpty()) {
+            return result.text
+        }
+        val expandedBoxes = top.naatsumeee.shua.next.data.ocr.LayoutAnalyzer.expandFiguresWithOcrCaptions(
+            figureBoxes = result.layout.figureBoxes,
+            blocks = result.blocks,
+            pageWidth = result.pageWidth,
+            pageHeight = result.pageHeight
+        )
+        val figBlocks = cropFigureBlocks(bitmap, expandedBoxes, dir, avoidTextBlocks = result.blocks)
+        if (figBlocks.isEmpty()) return result.text
+        return MlKitOcrEngine.rebuildReadingOrder(
+            blocks = result.blocks + figBlocks,
+            pageWidth = result.pageWidth,
+            layout = result.layout
+        )
+    }
+
+    private fun cropFigureBlocks(
+        bitmap: Bitmap,
+        boxes: List<top.naatsumeee.shua.next.data.ocr.Box>,
+        dir: java.io.File,
+        avoidTextBlocks: List<top.naatsumeee.shua.next.data.ocr.OcrBlock> = emptyList()
+    ): List<top.naatsumeee.shua.next.data.ocr.OcrBlock> {
+        val out = mutableListOf<top.naatsumeee.shua.next.data.ocr.OcrBlock>()
+        for (b in boxes) {
+            val padX = (b.width * 0.025f).toInt().coerceIn(14, 36)
+            val padTop = (b.height * 0.03f).toInt().coerceIn(16, 40)
+            val padBottom = (b.height * 0.03f).toInt().coerceIn(16, 40)
+
+            var left = (b.left - padX).coerceIn(0, bitmap.width - 1)
+            var top = (b.top - padTop).coerceIn(0, bitmap.height - 1)
+            var right = (b.right + padX).coerceIn(left + 1, bitmap.width)
+            var bottom = (b.bottom + padBottom).coerceIn(top + 1, bitmap.height)
+
+            if (avoidTextBlocks.isNotEmpty()) {
+                for (tb in avoidTextBlocks) {
+                    val tbox = tb.box ?: continue
+                    val horizOverlap = minOf(tbox.right, right) > maxOf(tbox.left, left)
+                    if (!horizOverlap) continue
+                    // 仅避让完全处于图框上/下外部的正文块，不回缩图框内部已有文字
+                    if (tbox.bottom <= b.top && tbox.bottom + 2 > top) {
+                        top = (tbox.bottom + 2).coerceAtMost(b.top)
+                    }
+                    if (tbox.top >= b.bottom && tbox.top - 2 < bottom) {
+                        bottom = (tbox.top - 2).coerceAtLeast(b.bottom)
+                    }
+                }
+            }
+
+            val w = right - left
+            val h = bottom - top
+            if (w < 32 || h < 32) continue
+            val crop = Bitmap.createBitmap(bitmap, left, top, w, h)
+            val fileName = try {
+                saveTempBitmap(crop, dir)
+            } finally {
+                crop.recycle()
+            }
+            out += OcrBlock(
+                text = "[[IMG:$fileName]]",
+                box = b
+            )
+        }
+        return out
+    }
+
+    private suspend fun extractDigitalPdfPageWithImages(
+        renderer: PdfRenderer,
+        pageIndex: Int,
+        pageText: String
+    ): String {
+        val dir = imageOutputDir ?: return pageText
+        val bitmap = renderPdfPage(renderer, pageIndex)
+        return try {
+            val layout = ocrEngine.analyzeLayout(bitmap)
+            if (layout.figureBoxes.isEmpty()) return pageText
+            val figBlocks = cropFigureBlocks(bitmap, layout.figureBoxes, dir)
+            if (figBlocks.isEmpty()) return pageText
+            val ordered = figBlocks.sortedWith(compareBy({ it.box?.left ?: 0 }, { it.box?.top ?: 0 }))
+            val lines = pageText.lines().toMutableList()
+            // 按插图在页面中的纵向比例插入到最接近的正文行位置
+            var inserted = 0
+            ordered.forEach { blk ->
+                val centerY = blk.box?.centerY ?: 0
+                val ratio = (centerY.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                val pos = (ratio * (lines.size - inserted)).toInt().coerceIn(0, lines.size)
+                lines.add((pos + inserted).coerceIn(0, lines.size), blk.text)
+                inserted++
+            }
+            lines.joinToString("\n")
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    // ---------- 图片 ----------
+
+    /** 多图批量 OCR（已按页序落盘的预处理图片），复用 OrderedPageAccumulator 与并行 worker */
+    suspend fun ingestImageBatch(
+        files: List<java.io.File>,
+        onProgress: suspend (IngestProgress) -> Unit = {}
+    ): String = withContext(Dispatchers.IO) {
+        if (files.isEmpty()) throw IllegalArgumentException("没有可识别的图片")
+        usedOcr = true
+        val total = files.size
+        val startPage = resumeFrom.coerceIn(1, total + 1)
+        val accumulator = OrderedPageAccumulator(startPage, resumePrefix)
+        val pendingPages = (startPage..total).toList()
+        if (pendingPages.isNotEmpty()) {
+            onProgress(
+                IngestProgress(
+                    "ocr", 0, total,
+                    if (ocrEngine.displayLanes > 1) "正在并行识别 ${pendingPages.size} 张图片…" else "准备识别 ${pendingPages.size} 张图片"
+                )
+            )
+            coroutineScope {
+                val lanes = ocrEngine.concurrency.coerceIn(1, pendingPages.size.coerceAtLeast(1))
+                val queue = Channel<Int>(Channel.RENDEZVOUS)
+                val recognized = Channel<RecognizedPdfPage>(lanes)
+                val writer = launch {
+                    for (res in recognized) {
+                        accumulator.put(res.page, res.text)?.let { flushed ->
+                            onProgress(
+                                IngestProgress(
+                                    "ocr",
+                                    (flushed - startPage + 1).coerceAtLeast(1),
+                                    total,
+                                    "OCR 第 $flushed/$total 张图片"
+                                )
+                            )
+                            onPageDone?.invoke(flushed, accumulator.snapshot())
+                        }
+                    }
+                }
+                val workers = List(lanes) {
+                    launch(Dispatchers.Default) {
+                        for (pageNum in queue) {
+                            val file = files[pageNum - 1]
+                            val bitmap = decodeImageFile(file)
+                                ?: throw IllegalArgumentException("无法解码第 $pageNum 张图片")
+                            try {
+                                val res = ocrEngine.recognize(bitmap)
+                                val text = cropFiguresAndRebuildText(bitmap, res)
+                                recognized.send(RecognizedPdfPage(pageNum, text))
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
+                }
+                try {
+                    for (p in pendingPages) queue.send(p)
+                    queue.close()
+                    workers.joinAll()
+                } finally {
+                    queue.close()
+                    recognized.close()
+                }
+                writer.join()
+            }
+        }
+        val result = accumulator.snapshot()
+        if (result.isBlank()) throw IllegalArgumentException("图片中未识别到有效文字")
+        result
+    }
+
+    private fun decodeImageFile(file: java.io.File): Bitmap? = runCatching {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 2200) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+    }.getOrNull()
+
+    private suspend fun ingestImage(uri: Uri, onProgress: suspend (IngestProgress) -> Unit): String {
+        onProgress(IngestProgress("ocr", 1, 1, "识别图片文字"))
+        val bitmap = decodeImage(uri)
+            ?: throw IllegalArgumentException("无法解码图片")
+        usedOcr = true
+        val res = ocrEngine.recognize(bitmap)
+        val text = cropFiguresAndRebuildText(bitmap, res)
+        bitmap.recycle()
+        return text
+    }
+
+    private fun decodeImage(uri: Uri): Bitmap? = runCatching {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+        }
+        var sample = 1
+        // 上限 2200：RapidOcrEngine 的检测长边上限是 1920，
+        // 解码时留一点余量（拍照常有边缘空白），再大只是白占内存。
+        while (bounds.outWidth / sample > 2200) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        context.contentResolver.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, opts)
+        }
+        }.getOrNull()
+
+    private fun saveTempBitmap(bitmap: Bitmap, dir: java.io.File): String {
+        if (!dir.exists()) dir.mkdirs()
+        val name = "qimg_${java.util.UUID.randomUUID().toString().replace("-", "").take(8)}.jpg"
+        java.io.FileOutputStream(java.io.File(dir, name)).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        }
+        return name
+    }
+
+    private fun saveTempImageBytes(bytes: ByteArray, ext: String, dir: java.io.File): String? {
+        if (bytes.size < 512) return null
+        if (!dir.exists()) dir.mkdirs()
+        val cleanExt = ext.lowercase().trimStart('.').ifBlank { "jpg" }
+        val name = "qimg_${java.util.UUID.randomUUID().toString().replace("-", "").take(8)}.$cleanExt"
+        java.io.File(dir, name).writeBytes(bytes)
+        return name
+    }
+}
+

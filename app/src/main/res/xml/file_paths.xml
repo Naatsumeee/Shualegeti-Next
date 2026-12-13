@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="assets" path="assets/" />
+    <files-path name="packs" path="packs/" />
+    <files-path name="temp_camera" path="temp/camera/" />
+    <cache-path name="pdf_exports" path="pdf_exports/" />
+</paths>

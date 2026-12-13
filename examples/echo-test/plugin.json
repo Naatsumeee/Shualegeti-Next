@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "top.naatsumeee.echo-test",
+  "name": "Echo 诊断插件",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "type": "MINIAPP",
+  "description": "用于验证 HostBridge JSON-RPC、主题 CSS 变量注入与隔离存储的最小示例插件。",
+  "author": "Shualegeti",
+  "minHostApi": 1,
+  "capabilitiesRequired": ["webview.bridge"],
+  "permissions": ["bank.read", "attachment.write", "storage.private"],
+  "networkAllowlist": [],
+  "entry": "dist/index.html",
+  "extensionPoints": [
+    {
+      "slot": "toolbox.home",
+      "title": "Echo 诊断",
+      "subtitle": "验证 JSON-RPC 桥接",
+      "icon": "assets/icon.svg",
+      "route": "/"
+    }
+  ]
+}
