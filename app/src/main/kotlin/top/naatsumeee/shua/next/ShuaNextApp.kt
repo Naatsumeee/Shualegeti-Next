@@ -86,6 +86,15 @@ class ShuaNextApp : Application(), NextAppContainer {
         PluginManager(this, database, settings)
     }
 
+    val extensionController: top.naatsumeee.shua.next.ui.extension.ExtensionCenterController by lazy {
+        top.naatsumeee.shua.next.ui.extension.ExtensionCenterController(
+            context = this,
+            pluginManager = pluginManager,
+            assetPackManager = assetPackManager,
+            settingsStore = settings
+        )
+    }
+
     val hostBridgeDispatcher: HostBridgeDispatcher by lazy {
         HostBridgeDispatcher(
             context = this,

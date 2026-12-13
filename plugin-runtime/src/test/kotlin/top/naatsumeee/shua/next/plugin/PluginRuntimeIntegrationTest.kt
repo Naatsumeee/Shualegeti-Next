@@ -70,7 +70,7 @@ class PluginRuntimeIntegrationTest {
             override fun observeInstalledPacks() = kotlinx.coroutines.flow.flowOf(emptyList<InstalledPackInfo>())
             override suspend fun isCapabilityReady(capability: String) = false
             override suspend fun resolveModelFile(packId: String, relativePath: String): String? = null
-            override fun installPack(packUrl: String, expectedSha256: String, expectedSignature: String?) =
+            override fun installPack(packUrl: String, expectedSha256: String, expectedSignature: String?, description: String?) =
                 kotlinx.coroutines.flow.flowOf<PackDownloadProgress>()
             override suspend fun setPackEnabled(packId: String, enabled: Boolean) = Result.success(Unit)
             override suspend fun uninstallPack(packId: String) = Result.success(Unit)

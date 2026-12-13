@@ -158,7 +158,8 @@ data class InstalledPackInfo(
     val verified: Boolean,
     val name: String = id,
     val enabled: Boolean = true,
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    val description: String = ""
 )
 
 @Serializable
@@ -173,7 +174,12 @@ interface AssetPackManager {
     fun observeInstalledPacks(): Flow<List<InstalledPackInfo>>
     suspend fun isCapabilityReady(capability: String): Boolean
     suspend fun resolveModelFile(packId: String, relativePath: String): String?
-    fun installPack(packUrl: String, expectedSha256: String, expectedSignature: String? = null): Flow<PackDownloadProgress>
+    fun installPack(
+        packUrl: String,
+        expectedSha256: String,
+        expectedSignature: String? = null,
+        description: String? = null
+    ): Flow<PackDownloadProgress>
     suspend fun setPackEnabled(packId: String, enabled: Boolean): Result<Unit>
     suspend fun uninstallPack(packId: String): Result<Unit>
 }

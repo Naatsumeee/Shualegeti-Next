@@ -62,8 +62,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1234,24 +1237,43 @@ private fun AboutCard(
     onDismissUpdate: () -> Unit
 ) {
     val extra = shuaColors
+    val context = LocalContext.current
+    val appIconBitmap = remember(context) {
+        runCatching {
+            context.packageManager.getApplicationIcon(context.applicationInfo)
+                .toBitmap(144, 144)
+                .asImageBitmap()
+        }.getOrNull()
+    }
     var showChangelog by remember { mutableStateOf(false) }
     var showSponsor by remember { mutableStateOf(false) }
     PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF1B6E53)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Info,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
+                if (appIconBitmap != null) {
+                    Image(
+                        bitmap = appIconBitmap,
+                        contentDescription = "刷了个题 Next",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
                     )
+                } else {
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF172D5A)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
@@ -1268,12 +1290,12 @@ private fun AboutCard(
             AboutLine("版本", "v${DataBuildConfig.versionName} (${DataBuildConfig.versionCode})", onClick = null)
             AboutLine(
                 "检查更新",
-                if (checkingUpdate) "正在查询 GitHub Release…" else "检查是否有新版本",
+                if (checkingUpdate) "正在检查更新…" else "检查是否有新版本",
                 onClick = if (checkingUpdate) null else onCheckUpdate
             )
             AboutLine(
                 "更新日志",
-                "查看历次版本改动（共 ${RELEASE_NOTES.size} 个版本）",
+                "查看从 v1.7.0 构建至刷了个题 Next 的核心改动",
                 onClick = { showChangelog = true }
             )
             AboutLine(

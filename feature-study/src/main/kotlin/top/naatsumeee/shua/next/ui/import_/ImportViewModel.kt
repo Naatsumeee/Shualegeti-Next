@@ -11,9 +11,11 @@ import android.media.ExifInterface
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.benjaminwan.ocrlibrary.DocumentScanner
 import top.naatsumeee.shua.next.data.NextHost
 import top.naatsumeee.shua.next.data.db.ImportJob
 import top.naatsumeee.shua.next.data.importjob.ImportPipelineWorker
+import top.naatsumeee.shua.next.data.ingest.DocumentQuadGeometry
 import top.naatsumeee.shua.next.data.model.JsonCodec
 import top.naatsumeee.shua.next.data.model.ParsedLine
 import top.naatsumeee.shua.next.data.model.toParsedQuestion
@@ -37,13 +39,21 @@ import java.util.UUID
 
 class ImportViewModel(application: Application) : AndroidViewModel(application) {
 
-    enum class Stage { IDLE, IMAGE_REVIEW, CHOOSING_PARSE, RUNNING, PREVIEW, SAVING }
+    enum class Stage { IDLE, CAMERA_CAPTURE, IMAGE_REVIEW, CHOOSING_PARSE, RUNNING, PREVIEW, SAVING }
+
+    enum class ScanFilterMode(val nativeMode: Int, val label: String) {
+        COLOR_WHITEBOARD(DocumentScanner.MODE_COLOR_WHITEBOARD, "彩色白底"),
+        BW_SCAN(DocumentScanner.MODE_BW_SCAN, "黑白扫描"),
+        ORIGINAL(DocumentScanner.MODE_ORIGINAL, "原图")
+    }
 
     data class PendingImagePage(
         val id: String,
         val uri: Uri,
         val name: String,
         val rotationDeg: Int = 0,
+        val quad: FloatArray? = null,
+        val autoDetected: Boolean = false,
         val previewPath: String? = null,
         val processedThumbPath: String? = null
     )
@@ -61,7 +71,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val pendingImageBatchDir: String? = null,
         val pendingDraftJobId: String? = null,
         val imagePages: List<PendingImagePage> = emptyList(),
+        val scanFilter: ScanFilterMode = ScanFilterMode.COLOR_WHITEBOARD,
+        val autoDewarp: Boolean = true,
         val processingImages: Boolean = false,
+        val editingQuadPageId: String? = null,
         val exportNotice: String? = null,
         val notice: String? = null,
         val error: String? = null,
@@ -74,6 +87,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val ocrEngine: String = top.naatsumeee.shua.next.data.settings.OcrEngine.ML_KIT,
         val rapidOcrConcurrency: Int = 1,
         val rapidOcrReady: Boolean = false,
+        val cameraScanReady: Boolean = false,
         val ocrFingerprint: String? = null,
         val cachedOcrAt: Long? = null,
         val checkingOcrCache: Boolean = false,
@@ -102,10 +116,16 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             container.assetPackManager.observeInstalledPacks().collect { packs ->
-                val ready = packs.any {
+                val rapidReady = packs.any {
                     it.enabled && top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_RAPIDOCR_PPV5 in it.provides
                 }
-                _state.value = _state.value.copy(rapidOcrReady = ready)
+                val cameraReady = packs.any {
+                    it.enabled && top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_CAMERA_SCAN in it.provides
+                }
+                _state.value = _state.value.copy(
+                    rapidOcrReady = rapidReady,
+                    cameraScanReady = cameraReady
+                )
             }
         }
         viewModelScope.launch {
@@ -183,8 +203,20 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         refreshOcrCache(uri, _state.value.ocrEngine)
     }
 
-    /** 添加多张图片进入预览与排序阶段 */
-    fun addImages(uris: List<Uri>, names: List<String> = emptyList()) {
+    /** 打开应用内连拍扫描相机 */
+    fun openCameraCapture() {
+        _state.value = _state.value.copy(stage = Stage.CAMERA_CAPTURE, error = null)
+    }
+
+    /** 结束连拍，有图则进多图整理，否则回首页 */
+    fun finishCameraCapture() {
+        _state.value = _state.value.copy(
+            stage = if (_state.value.imagePages.isNotEmpty()) Stage.IMAGE_REVIEW else Stage.IDLE
+        )
+    }
+
+    /** 添加多张图片 / 拍照图片进入扫描预处理阶段 */
+    fun addImages(uris: List<Uri>, names: List<String> = emptyList(), stayInCamera: Boolean = false) {
         if (uris.isEmpty()) return
         val newPages = uris.mapIndexed { idx, uri ->
             PendingImagePage(
@@ -194,7 +226,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         _state.value = _state.value.copy(
-            stage = Stage.IMAGE_REVIEW,
+            stage = if (stayInCamera) Stage.CAMERA_CAPTURE else Stage.IMAGE_REVIEW,
             pendingUri = null,
             pendingImageBatchDir = null,
             pendingDraftJobId = null,
@@ -209,16 +241,26 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     runCatching {
                         previewFile.outputStream().use { previewBmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
                     }
+                    val quad = if (_state.value.cameraScanReady) {
+                        runCatching { DocumentScanner.detectQuad(previewBmp) }.getOrNull()
+                    } else null
                     previewBmp.recycle()
+                    val currentState = _state.value
+                    val resolvedQuad = quad ?: DocumentQuadGeometry.FULL_QUAD.copyOf()
                     val thumbPath = renderProcessedThumb(
                         previewPath = previewFile.absolutePath,
-                        rotationDeg = page.rotationDeg
+                        quad = resolvedQuad,
+                        autoDewarp = currentState.cameraScanReady && currentState.autoDewarp,
+                        rotationDeg = page.rotationDeg,
+                        filter = if (currentState.cameraScanReady) currentState.scanFilter else ScanFilterMode.ORIGINAL
                     )
                     withContext(Dispatchers.Main) {
                         _state.value = _state.value.copy(
                             imagePages = _state.value.imagePages.map {
                                 if (it.id == page.id) {
                                     it.copy(
+                                        quad = resolvedQuad,
+                                        autoDetected = quad != null,
                                         previewPath = previewFile.absolutePath,
                                         processedThumbPath = thumbPath
                                     )
@@ -244,7 +286,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = _state.value.copy(
             imagePages = _state.value.imagePages.map {
                 if (it.id == id) {
-                    it.copy(rotationDeg = (it.rotationDeg + 90) % 360)
+                    it.copy(
+                        rotationDeg = (it.rotationDeg + 90) % 360,
+                        quad = it.quad?.let(DocumentQuadGeometry::rotate90Cw)
+                    )
                 } else it
             }
         )
@@ -259,6 +304,38 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun setScanFilter(mode: ScanFilterMode) {
+        if (_state.value.scanFilter == mode) return
+        _state.value = _state.value.copy(scanFilter = mode)
+        refreshAllPageThumbs()
+    }
+
+    fun setAutoDewarp(enabled: Boolean) {
+        if (_state.value.autoDewarp == enabled) return
+        _state.value = _state.value.copy(autoDewarp = enabled)
+        refreshAllPageThumbs()
+    }
+
+    fun openQuadEditor(id: String) {
+        _state.value = _state.value.copy(editingQuadPageId = id)
+    }
+
+    fun closeQuadEditor() {
+        _state.value = _state.value.copy(editingQuadPageId = null)
+    }
+
+    fun savePageQuad(id: String, quad: FloatArray, rotationDeg: Int) {
+        val ordered = DocumentQuadGeometry.orderAndClamp(quad)
+        _state.value = _state.value.copy(
+            editingQuadPageId = null,
+            autoDewarp = if (!DocumentQuadGeometry.isNearFullFrame(ordered)) true else _state.value.autoDewarp,
+            imagePages = _state.value.imagePages.map {
+                if (it.id == id) it.copy(quad = ordered, rotationDeg = rotationDeg) else it
+            }
+        )
+        refreshPageThumb(id)
+    }
+
     fun clearImageReview() {
         thumbRefreshJob?.cancel()
         val oldPages = _state.value.imagePages
@@ -267,6 +344,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             imagePages = emptyList(),
             pendingImageBatchDir = null,
             pendingDraftJobId = null,
+            editingQuadPageId = null,
             exportNotice = null,
             error = null
         )
@@ -291,7 +369,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun renderProcessedThumb(
         previewPath: String,
-        rotationDeg: Int
+        quad: FloatArray?,
+        autoDewarp: Boolean,
+        rotationDeg: Int,
+        filter: ScanFilterMode
     ): String? = runCatching {
         val opts = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -299,13 +380,31 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
         val src = BitmapFactory.decodeFile(previewPath, opts) ?: return null
         try {
-            val dst = rotateBitmapIfNeeded(src, rotationDeg, maxSide = 480)
-            try {
-                val file = AppStorage.newScanTempImage(getApplication())
-                file.outputStream().use { dst.compress(Bitmap.CompressFormat.JPEG, 86, it) }
-                file.absolutePath
-            } finally {
-                if (dst !== src) dst.recycle()
+            if (_state.value.cameraScanReady) {
+                val activeQuad = if (autoDewarp) {
+                    quad?.takeIf { !DocumentQuadGeometry.isNearFullFrame(it) }
+                } else null
+                val (w, h) = DocumentQuadGeometry.targetSize(src.width, src.height, rotationDeg, activeQuad, maxSide = 480)
+                val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                try {
+                    if (!DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg)) {
+                        return null
+                    }
+                    val file = AppStorage.newScanTempImage(getApplication())
+                    file.outputStream().use { dst.compress(Bitmap.CompressFormat.JPEG, 86, it) }
+                    file.absolutePath
+                } finally {
+                    dst.recycle()
+                }
+            } else {
+                val dst = rotateBitmapIfNeeded(src, rotationDeg, maxSide = 480)
+                try {
+                    val file = AppStorage.newScanTempImage(getApplication())
+                    file.outputStream().use { dst.compress(Bitmap.CompressFormat.JPEG, 86, it) }
+                    file.absolutePath
+                } finally {
+                    if (dst !== src) dst.recycle()
+                }
             }
         } finally {
             src.recycle()
@@ -319,7 +418,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             val previewPath = page.previewPath ?: return@launch
             val newThumb = renderProcessedThumb(
                 previewPath = previewPath,
-                rotationDeg = page.rotationDeg
+                quad = page.quad,
+                autoDewarp = s.cameraScanReady && s.autoDewarp,
+                rotationDeg = page.rotationDeg,
+                filter = if (s.cameraScanReady) s.scanFilter else ScanFilterMode.ORIGINAL
             ) ?: return@launch
             val oldThumb = page.processedThumbPath
             withContext(Dispatchers.Main) {
@@ -332,6 +434,59 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             if (oldThumb != null && oldThumb != newThumb) {
                 runCatching { File(oldThumb).delete() }
             }
+        }
+    }
+
+    private fun refreshAllPageThumbs() {
+        thumbRefreshJob?.cancel()
+        thumbRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            val s = _state.value
+            val updatedMap = mutableMapOf<String, String>()
+            val oldThumbs = mutableListOf<String>()
+            for (page in s.imagePages) {
+                val previewPath = page.previewPath ?: continue
+                val newThumb = renderProcessedThumb(
+                    previewPath = previewPath,
+                    quad = page.quad,
+                    autoDewarp = s.cameraScanReady && s.autoDewarp,
+                    rotationDeg = page.rotationDeg,
+                    filter = if (s.cameraScanReady) s.scanFilter else ScanFilterMode.ORIGINAL
+                )
+                if (newThumb != null) {
+                    updatedMap[page.id] = newThumb
+                    page.processedThumbPath?.takeIf { it != newThumb }?.let(oldThumbs::add)
+                }
+            }
+            if (updatedMap.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(
+                        imagePages = _state.value.imagePages.map { p ->
+                            updatedMap[p.id]?.let { p.copy(processedThumbPath = it) } ?: p
+                        }
+                    )
+                }
+                oldThumbs.forEach { runCatching { File(it).delete() } }
+            }
+        }
+    }
+
+    /** 对预览图执行一次扫描处理（供四角微调弹窗切换「效果预览」） */
+    suspend fun renderScanPreview(
+        page: PendingImagePage,
+        quad: FloatArray?,
+        rotationDeg: Int,
+        filter: ScanFilterMode
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val path = page.previewPath ?: return@withContext null
+        val src = BitmapFactory.decodeFile(path) ?: return@withContext null
+        try {
+            val activeQuad = quad?.takeIf { !DocumentQuadGeometry.isNearFullFrame(it) }
+            val (w, h) = DocumentQuadGeometry.targetSize(src.width, src.height, rotationDeg, activeQuad, maxSide = 960)
+            val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val ok = DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg)
+            if (ok) dst else { dst.recycle(); null }
+        } finally {
+            src.recycle()
         }
     }
 
@@ -352,13 +507,30 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         val src = decodeUprightBitmap(page.uri, maxSide = 3000)
                             ?: throw IllegalArgumentException("无法读取第 ${idx + 1} 张图片")
                         try {
-                            val dst = rotateBitmapIfNeeded(src, page.rotationDeg, maxSide = 2400)
+                            val dst = if (s.cameraScanReady) {
+                                val corners = if (s.autoDewarp) {
+                                    page.quad?.takeIf { !DocumentQuadGeometry.isNearFullFrame(it) }
+                                } else null
+                                val (dstW, dstH) = DocumentQuadGeometry.targetSize(
+                                    src.width, src.height, page.rotationDeg, corners, maxSide = 2400
+                                )
+                                Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also { out ->
+                                    DocumentScanner.processPage(
+                                        srcBitmap = src,
+                                        dstBitmap = out,
+                                        corners = corners,
+                                        mode = s.scanFilter.nativeMode,
+                                        rotationDeg = page.rotationDeg
+                                    )
+                                }
+                            } else {
+                                rotateBitmapIfNeeded(src, page.rotationDeg, maxSide = 2400)
+                            }
                             try {
                                 val outFile = File(dir, "%04d.jpg".format(idx + 1))
                                 outFile.outputStream().use { dst.compress(Bitmap.CompressFormat.JPEG, 94, it) }
                                 if (pdfDoc != null && paint != null) {
-                                    val pageW = 595
-                                    val pageH = (595f * dst.height / dst.width.coerceAtLeast(1)).toInt().coerceIn(200, 1684)
+                                    val (pageW, pageH) = DocumentQuadGeometry.pdfPageSizePt(dst.width, dst.height)
                                     val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, idx + 1).create()
                                     val pdfPage = pdfDoc.startPage(pageInfo)
                                     pdfPage.canvas.drawBitmap(dst, null, Rect(0, 0, pageW, pageH), paint)

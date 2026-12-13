@@ -53,11 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -67,21 +63,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import top.naatsumeee.shua.next.ShuaNextApp
 import top.naatsumeee.shua.next.contract.InstalledPackInfo
-import top.naatsumeee.shua.next.contract.plugin.DownloadMirrorPolicy
 import top.naatsumeee.shua.next.contract.plugin.PluginIndexEntry
+import top.naatsumeee.shua.next.contract.plugin.PluginManifest
 import top.naatsumeee.shua.next.contract.plugin.PluginTrustLevel
 import top.naatsumeee.shua.next.contract.plugin.PluginType
-import top.naatsumeee.shua.next.contract.plugin.PluginsIndex
-import top.naatsumeee.shua.next.contract.plugin.PreferredMirrorSource
 import top.naatsumeee.shua.next.data.NextHost
 import top.naatsumeee.shua.next.data.db.InstalledPluginEntity
 import top.naatsumeee.shua.next.data.settings.AppSettings
-import top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager
 import top.naatsumeee.shua.next.ui.theme.ChipTone
 import top.naatsumeee.shua.next.ui.theme.CompactTopBar
 import top.naatsumeee.shua.next.ui.theme.PaperCard
@@ -93,21 +84,13 @@ import top.naatsumeee.shua.next.ui.theme.serifTitle
 import top.naatsumeee.shua.next.ui.theme.shuaColors
 import java.util.Locale
 
-private data class InstallTaskUi(
-    val id: String,
-    val name: String,
-    val sourceLabel: String,
-    val stageText: String,
-    val progress: Float?,
-    val bytesRead: Long = 0L,
-    val totalBytes: Long = -1L
-)
-
 private sealed interface CatalogUiState {
     data object Loading : CatalogUiState
     data object Empty : CatalogUiState
     data class Loaded(val version: Int, val entries: List<PluginIndexEntry>) : CatalogUiState
 }
+
+private val manifestJsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
 
 @Composable
 fun ExtensionCenterScreen(
@@ -117,204 +100,26 @@ fun ExtensionCenterScreen(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as ShuaNextApp
+    val controller = remember { app.extensionController }
     val pluginManager = remember { app.pluginManager }
     val assetPackManager = remember { NextHost.container.assetPackManager }
     val settings by NextHost.container.settings.settings.collectAsState(initial = AppSettings())
     val installedPlugins by pluginManager.observeInstalled().collectAsState(initial = emptyList())
     val installedPacks by assetPackManager.observeInstalledPacks().collectAsState(initial = emptyList())
+    val uiState by controller.state.collectAsState()
 
-    val scope = rememberCoroutineScope()
     val extra = shuaColors
+    val catalog = uiState.catalog
+    val catalogById = remember(catalog) { catalog?.plugins.orEmpty().associateBy { it.id } }
 
-    var catalog by remember { mutableStateOf<PluginsIndex?>(null) }
-    var catalogVersion by remember { mutableIntStateOf(0) }
-    var indexSource by remember { mutableStateOf<String?>(null) }
-    var loadingIndex by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var activeInstall by remember { mutableStateOf<InstallTaskUi?>(null) }
-    var itemStatuses by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
-    var pendingSideloadBytes by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
-
-    fun refreshIndex(preferred: PreferredMirrorSource = settings.updateSource) {
-        if (loadingIndex) return
-        loadingIndex = true
-        scope.launch {
-            val res = pluginManager.fetchIndex(preferred)
-            res.fold(
-                onSuccess = { idx ->
-                    catalog = idx
-                    catalogVersion += 1
-                    indexSource = pluginManager.lastIndexSource ?: preferred.label
-                },
-                onFailure = { err -> statusMessage = "获取在线索引失败：${err.message}" }
-            )
-            loadingIndex = false
-        }
+    LaunchedEffect(settings.updateSource) {
+        controller.ensureLoaded(settings.updateSource)
     }
-
-    LaunchedEffect(settings.updateSource) { refreshIndex(settings.updateSource) }
 
     val localPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }
-            if (bytes == null) {
-                statusMessage = "无法读取所选扩展包"
-                return@launch
-            }
-            val fileName = uri.lastPathSegment ?: "local.shua-plugin"
-            if (fileName.endsWith(".pack.zip", ignoreCase = true)) {
-                val mgr = assetPackManager as? DefaultAssetPackManager
-                if (mgr == null) {
-                    statusMessage = "当前资源包管理器不支持本地导入"
-                    return@launch
-                }
-                val res = withContext(Dispatchers.IO) {
-                    runCatching {
-                        mgr.installPackBytes(bytes, expectedSha256 = null, requireOfficialSignature = false)
-                    }
-                }
-                statusMessage = res.fold(
-                    onSuccess = {
-                        itemStatuses = itemStatuses + (it.id to (true to "本地导入成功"))
-                        "资源包「${it.name}」已安装"
-                    },
-                    onFailure = { "资源包安装失败：${it.message}" }
-                )
-            } else {
-                val directRes = pluginManager.installFromBytes(bytes)
-                directRes.fold(
-                    onSuccess = {
-                        itemStatuses = itemStatuses + (it.pluginId to (true to "本地导入成功"))
-                        statusMessage = "已安装插件「${it.name}」"
-                    },
-                    onFailure = { err ->
-                        val msg = err.message.orEmpty()
-                        if (msg.contains("TOFU") || msg.contains("第三方") || msg.contains("未签名")) {
-                            if (!settings.allowThirdPartyPlugins) {
-                                statusMessage = "已阻止安装未认证第三方插件，请先在「设置 → 扩展与插件」开启第三方扩展开关"
-                            } else {
-                                pendingSideloadBytes = fileName to bytes
-                            }
-                        } else {
-                            statusMessage = "插件安装失败：$msg"
-                        }
-                    }
-                )
-            }
-        }
-    }
-
-    fun startCatalogInstall(entry: PluginIndexEntry) {
-        if (activeInstall != null) return
-        val orderedDownloads = DownloadMirrorPolicy.prioritize(entry.downloads, settings.updateSource)
-        if (orderedDownloads.isEmpty()) return
-        val firstSource = DownloadMirrorPolicy.sourceLabel(orderedDownloads.first())
-        activeInstall = InstallTaskUi(
-            id = entry.id,
-            name = entry.name,
-            sourceLabel = firstSource,
-            stageText = "准备下载…",
-            progress = 0f
-        )
-        scope.launch {
-            if (entry.type == PluginType.ASSET_PACK) {
-                var ok = false
-                var lastErr: Throwable? = null
-                var usedSource = firstSource
-                for ((idx, url) in orderedDownloads.withIndex()) {
-                    usedSource = DownloadMirrorPolicy.sourceLabel(url)
-                    activeInstall = InstallTaskUi(
-                        id = entry.id,
-                        name = entry.name,
-                        sourceLabel = usedSource,
-                        stageText = "连接中…",
-                        progress = 0f
-                    )
-                    val res = runCatching {
-                        assetPackManager.installPack(url, entry.sha256, entry.signature).collect { p ->
-                            val frac = if (p.totalBytes > 0L) {
-                                (p.bytesRead.toFloat() / p.totalBytes.toFloat()).coerceIn(0f, 1f)
-                            } else null
-                            val stageLabel = when (p.stage) {
-                                "DOWNLOADING" -> if (frac != null) "下载中 ${(frac * 100).toInt()}%" else "下载中…"
-                                "VERIFYING" -> "校验 SHA-256 与签名…"
-                                "EXTRACTING" -> "正在解压安装…"
-                                "DONE" -> "安装完成"
-                                "FAILED" -> "安装失败"
-                                else -> p.stage
-                            }
-                            activeInstall = InstallTaskUi(
-                                id = entry.id,
-                                name = entry.name,
-                                sourceLabel = usedSource,
-                                stageText = stageLabel,
-                                progress = if (p.stage == "VERIFYING" || p.stage == "EXTRACTING") null else frac,
-                                bytesRead = p.bytesRead,
-                                totalBytes = p.totalBytes
-                            )
-                            if (p.stage == "DONE") ok = true
-                        }
-                    }
-                    if (res.isSuccess && ok) break
-                    lastErr = res.exceptionOrNull()
-                    if (idx + 1 < orderedDownloads.size) {
-                        activeInstall = InstallTaskUi(
-                            id = entry.id,
-                            name = entry.name,
-                            sourceLabel = usedSource,
-                            stageText = "$usedSource 不可用，正在切换下一源…",
-                            progress = null
-                        )
-                    }
-                }
-                if (ok) {
-                    val msg = "已通过 $usedSource 安装"
-                    itemStatuses = itemStatuses + (entry.id to (true to msg))
-                    statusMessage = "已安装资源包「${entry.name}」（$usedSource）"
-                } else {
-                    val errText = lastErr?.message ?: "未知错误"
-                    itemStatuses = itemStatuses + (entry.id to (false to "安装失败：$errText"))
-                    statusMessage = "资源包安装失败：$errText"
-                }
-            } else {
-                var usedSource = firstSource
-                val res = pluginManager.installFromEntry(entry, settings.updateSource) { src, stage, read, total ->
-                    usedSource = src
-                    val frac = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
-                    val stageLabel = when (stage) {
-                        "DOWNLOADING" -> if (frac != null) "下载中 ${(frac * 100).toInt()}%" else "下载中…"
-                        "VERIFYING" -> "校验 SHA-256 与签名…"
-                        else -> stage
-                    }
-                    activeInstall = InstallTaskUi(
-                        id = entry.id,
-                        name = entry.name,
-                        sourceLabel = src,
-                        stageText = stageLabel,
-                        progress = if (stage == "VERIFYING") null else frac,
-                        bytesRead = read,
-                        totalBytes = total
-                    )
-                }
-                res.fold(
-                    onSuccess = {
-                        itemStatuses = itemStatuses + (entry.id to (true to "已通过 $usedSource 安装"))
-                        statusMessage = "已安装插件「${it.name}」（$usedSource）"
-                    },
-                    onFailure = { err ->
-                        val errText = err.message ?: "未知错误"
-                        itemStatuses = itemStatuses + (entry.id to (false to "安装失败：$errText"))
-                        statusMessage = "安装失败：$errText"
-                    }
-                )
-            }
-            activeInstall = null
-        }
+        if (uri != null) controller.importLocalUri(uri)
     }
 
     Column(
@@ -329,7 +134,7 @@ fun ExtensionCenterScreen(
             title = "扩展中心",
             onBack = onBack,
             actions = {
-                IconButton(onClick = { refreshIndex(settings.updateSource) }) {
+                IconButton(onClick = { controller.refreshIndex(settings.updateSource) }) {
                     Icon(Icons.Filled.Refresh, contentDescription = "刷新索引")
                 }
                 IconButton(onClick = { localPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) {
@@ -343,7 +148,7 @@ fun ExtensionCenterScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 100.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            statusMessage?.let { msg ->
+            uiState.statusMessage?.let { msg ->
                 item(key = "banner:status") {
                     PaperCard(Modifier.fillMaxWidth()) {
                         Row(
@@ -351,13 +156,13 @@ fun ExtensionCenterScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { statusMessage = null }) { Text("关闭") }
+                            TextButton(onClick = { controller.dismissStatus() }) { Text("关闭") }
                         }
                     }
                 }
             }
 
-            activeInstall?.let { task ->
+            uiState.activeInstall?.let { task ->
                 item(key = "banner:installing") {
                     PaperCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -389,7 +194,7 @@ fun ExtensionCenterScreen(
                 item(key = "empty:packs") {
                     PaperCard(Modifier.fillMaxWidth()) {
                         Text(
-                            "暂无已安装的按需资源包（如中文 PDF 字体包、RapidOCR 模型包等）。",
+                            "暂无已安装的按需资源包（如中文 PDF 字体包、RapidOCR 模型包、拍照扫描模块等）。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp)
@@ -398,24 +203,20 @@ fun ExtensionCenterScreen(
                 }
             } else {
                 items(installedPacks, key = { "pack:${it.id}" }) { pack ->
+                    val catalogEntry = catalogById[pack.id]
+                    val resolvedDesc = pack.description.ifBlank { catalogEntry?.description.orEmpty() }
                     InstalledPackCard(
                         pack = pack,
+                        description = resolvedDesc,
+                        installTask = uiState.activeInstall?.takeIf { it.id == pack.id },
+                        anyBusy = uiState.activeInstall != null,
+                        canReinstall = catalogEntry?.downloads?.isNotEmpty() == true,
                         modifier = Modifier.animateItem(),
-                        onToggle = { enabled ->
-                            scope.launch {
-                                assetPackManager.setPackEnabled(pack.id, enabled)
-                                val label = if (enabled) "已启用" else "已禁用"
-                                itemStatuses = itemStatuses + (pack.id to (true to label))
-                                statusMessage = "${label}资源包「${pack.name}」"
-                            }
+                        onToggle = { enabled -> controller.setPackEnabled(pack, enabled) },
+                        onReinstall = {
+                            if (catalogEntry != null) controller.installFromCatalog(catalogEntry, settings.updateSource)
                         },
-                        onDelete = {
-                            scope.launch {
-                                assetPackManager.uninstallPack(pack.id)
-                                itemStatuses = itemStatuses - pack.id
-                                statusMessage = "已删除资源包「${pack.name}」"
-                            }
-                        }
+                        onDelete = { controller.deletePack(pack) }
                     )
                 }
             }
@@ -440,37 +241,36 @@ fun ExtensionCenterScreen(
                 }
             } else {
                 items(installedPlugins, key = { "plugin:${it.pluginId}" }) { plugin ->
+                    val catalogEntry = catalogById[plugin.pluginId]
+                    val parsedDesc = remember(plugin.manifestJson, catalogEntry) {
+                        extractManifestDescription(plugin.manifestJson)
+                            .ifBlank { catalogEntry?.description.orEmpty() }
+                    }
                     InstalledPluginCard(
                         plugin = plugin,
+                        description = parsedDesc,
+                        installTask = uiState.activeInstall?.takeIf { it.id == plugin.pluginId },
+                        anyBusy = uiState.activeInstall != null,
+                        canReinstall = catalogEntry?.downloads?.isNotEmpty() == true,
                         modifier = Modifier.animateItem(),
-                        onToggle = { enabled ->
-                            scope.launch {
-                                pluginManager.setEnabled(plugin.pluginId, enabled)
-                                val label = if (enabled) "已启用" else "已禁用"
-                                itemStatuses = itemStatuses + (plugin.pluginId to (true to label))
-                                statusMessage = "${label}插件「${plugin.name}」"
-                            }
+                        onToggle = { enabled -> controller.setPluginEnabled(plugin, enabled) },
+                        onReinstall = {
+                            if (catalogEntry != null) controller.installFromCatalog(catalogEntry, settings.updateSource)
                         },
                         onOpen = { onOpenPlugin(plugin.pluginId, "/") },
-                        onUninstall = {
-                            scope.launch {
-                                pluginManager.uninstall(plugin.pluginId)
-                                itemStatuses = itemStatuses - plugin.pluginId
-                                statusMessage = "已删除插件「${plugin.name}」"
-                            }
-                        }
+                        onUninstall = { controller.deletePlugin(plugin) }
                     )
                 }
             }
 
             item(key = "section:catalog") {
                 val trailingText = listOfNotNull(
-                    indexSource,
+                    uiState.indexSource,
                     catalog?.updatedAt?.takeIf { it.isNotBlank() }
                 ).joinToString(" · ")
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel("在线官方与社区目录", trailing = trailingText)
-                    if (loadingIndex) {
+                    if (uiState.loadingIndex) {
                         Spacer(Modifier.width(8.dp))
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                     }
@@ -479,9 +279,9 @@ fun ExtensionCenterScreen(
 
             val entries = catalog?.plugins.orEmpty().distinctBy { it.id }
             val catalogUiState: CatalogUiState = when {
-                loadingIndex && entries.isEmpty() -> CatalogUiState.Loading
+                uiState.loadingIndex && entries.isEmpty() -> CatalogUiState.Loading
                 entries.isEmpty() -> CatalogUiState.Empty
-                else -> CatalogUiState.Loaded(catalogVersion, entries)
+                else -> CatalogUiState.Loaded(uiState.catalogVersion, entries)
             }
 
             item(key = "catalog:body") {
@@ -503,7 +303,7 @@ fun ExtensionCenterScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     OutlinedButton(
-                                        onClick = { refreshIndex(settings.updateSource) },
+                                        onClick = { controller.refreshIndex(settings.updateSource) },
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
                                         Text("重新获取目录")
@@ -514,44 +314,18 @@ fun ExtensionCenterScreen(
                         is CatalogUiState.Loaded -> {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 state.entries.forEach { entry ->
-                                    val installedPack = if (entry.type == PluginType.ASSET_PACK) {
-                                        installedPacks.firstOrNull { it.id == entry.id }
-                                    } else null
-                                    val installedPlugin = if (entry.type != PluginType.ASSET_PACK) {
-                                        installedPlugins.firstOrNull { it.pluginId == entry.id }
-                                    } else null
-                                    val installedEnabled: Boolean? = installedPack?.enabled ?: installedPlugin?.enabled
-
+                                    val isInstalled = if (entry.type == PluginType.ASSET_PACK) {
+                                        installedPacks.any { it.id == entry.id }
+                                    } else {
+                                        installedPlugins.any { it.pluginId == entry.id }
+                                    }
                                     CatalogEntryCard(
                                         entry = entry,
-                                        installedEnabled = installedEnabled,
-                                        installTask = activeInstall?.takeIf { it.id == entry.id },
-                                        anyBusy = activeInstall != null,
-                                        itemStatus = itemStatuses[entry.id],
-                                        onInstall = { startCatalogInstall(entry) },
-                                        onToggleEnabled = { enable ->
-                                            scope.launch {
-                                                if (entry.type == PluginType.ASSET_PACK) {
-                                                    assetPackManager.setPackEnabled(entry.id, enable)
-                                                } else {
-                                                    pluginManager.setEnabled(entry.id, enable)
-                                                }
-                                                val label = if (enable) "已启用" else "已禁用"
-                                                itemStatuses = itemStatuses + (entry.id to (true to label))
-                                                statusMessage = "$label「${entry.name}」"
-                                            }
-                                        },
-                                        onDelete = {
-                                            scope.launch {
-                                                if (entry.type == PluginType.ASSET_PACK) {
-                                                    assetPackManager.uninstallPack(entry.id)
-                                                } else {
-                                                    pluginManager.uninstall(entry.id)
-                                                }
-                                                itemStatuses = itemStatuses - entry.id
-                                                statusMessage = "已删除「${entry.name}」"
-                                            }
-                                        }
+                                        installed = isInstalled,
+                                        installTask = uiState.activeInstall?.takeIf { it.id == entry.id },
+                                        anyBusy = uiState.activeInstall != null,
+                                        itemStatus = uiState.itemStatuses[entry.id],
+                                        onInstall = { controller.installFromCatalog(entry, settings.updateSource) }
                                     )
                                 }
                             }
@@ -562,9 +336,9 @@ fun ExtensionCenterScreen(
         }
     }
 
-    pendingSideloadBytes?.let { (fileName, bytes) ->
+    uiState.pendingSideload?.let { (fileName, _) ->
         AlertDialog(
-            onDismissRequest = { pendingSideloadBytes = null },
+            onDismissRequest = { controller.dismissSideload() },
             title = { Text("确认安装第三方扩展？") },
             text = {
                 Text(
@@ -573,23 +347,10 @@ fun ExtensionCenterScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    val data = bytes
-                    pendingSideloadBytes = null
-                    scope.launch {
-                        val res = pluginManager.installFromBytes(data)
-                        statusMessage = res.fold(
-                            onSuccess = {
-                                itemStatuses = itemStatuses + (it.pluginId to (true to "已信任并安装"))
-                                "已信任并安装「${it.name}」"
-                            },
-                            onFailure = { "安装失败：${it.message}" }
-                        )
-                    }
-                }) { Text("信任并安装") }
+                Button(onClick = { controller.confirmSideload() }) { Text("信任并安装") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingSideloadBytes = null }) { Text("取消") }
+                TextButton(onClick = { controller.dismissSideload() }) { Text("取消") }
             }
         )
     }
@@ -649,8 +410,13 @@ private fun CatalogLoadingSkeleton() {
 @Composable
 private fun InstalledPackCard(
     pack: InstalledPackInfo,
+    description: String,
+    installTask: InstallTaskUi?,
+    anyBusy: Boolean,
+    canReinstall: Boolean,
     modifier: Modifier = Modifier,
     onToggle: (Boolean) -> Unit,
+    onReinstall: () -> Unit,
     onDelete: () -> Unit
 ) {
     val extra = shuaColors
@@ -685,22 +451,42 @@ private fun InstalledPackCard(
                         pack.provides.forEach { SemanticChip(it, ChipTone.Brand) }
                     }
                 }
+                if (description.isNotBlank()) {
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
                     pack.id,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline
                 )
             }
+            if (installTask != null) {
+                InlineInstallProgress(installTask)
+            }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onDelete) {
+                TextButton(onClick = onDelete, enabled = !anyBusy) {
                     Text("删除", color = extra.sage)
                 }
+                if (canReinstall) {
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedButton(
+                        onClick = onReinstall,
+                        enabled = !anyBusy,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (installTask != null) "安装中…" else "重装")
+                    }
+                }
                 Spacer(Modifier.weight(1f))
-                EnableSwitchControl(enabled = pack.enabled, onToggle = onToggle)
+                EnableSwitchControl(enabled = pack.enabled, actionAllowed = !anyBusy, onToggle = onToggle)
             }
         }
     }
@@ -710,8 +496,13 @@ private fun InstalledPackCard(
 @Composable
 private fun InstalledPluginCard(
     plugin: InstalledPluginEntity,
+    description: String,
+    installTask: InstallTaskUi?,
+    anyBusy: Boolean,
+    canReinstall: Boolean,
     modifier: Modifier = Modifier,
     onToggle: (Boolean) -> Unit,
+    onReinstall: () -> Unit,
     onOpen: () -> Unit,
     onUninstall: () -> Unit
 ) {
@@ -745,11 +536,21 @@ private fun InstalledPluginCard(
                 ) {
                     SemanticChip(plugin.type, ChipTone.Brand)
                 }
+                if (description.isNotBlank()) {
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
                     plugin.pluginId,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline
                 )
+            }
+            if (installTask != null) {
+                InlineInstallProgress(installTask)
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -764,11 +565,21 @@ private fun InstalledPluginCard(
                     }
                     Spacer(Modifier.width(8.dp))
                 }
-                TextButton(onClick = onUninstall) {
+                TextButton(onClick = onUninstall, enabled = !anyBusy) {
                     Text("删除", color = extra.sage)
                 }
+                if (canReinstall) {
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedButton(
+                        onClick = onReinstall,
+                        enabled = !anyBusy,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (installTask != null) "安装中…" else "重装")
+                    }
+                }
                 Spacer(Modifier.weight(1f))
-                EnableSwitchControl(enabled = plugin.enabled, onToggle = onToggle)
+                EnableSwitchControl(enabled = plugin.enabled, actionAllowed = !anyBusy, onToggle = onToggle)
             }
         }
     }
@@ -778,70 +589,48 @@ private fun InstalledPluginCard(
 @Composable
 private fun CatalogEntryCard(
     entry: PluginIndexEntry,
-    installedEnabled: Boolean?,
+    installed: Boolean,
     installTask: InstallTaskUi?,
     anyBusy: Boolean,
     itemStatus: Pair<Boolean, String>?,
-    onInstall: () -> Unit,
-    onToggleEnabled: (Boolean) -> Unit,
-    onDelete: () -> Unit
+    onInstall: () -> Unit
 ) {
     val extra = shuaColors
-    val isDisabled = installedEnabled == false
-    val contentAlpha by animateFloatAsState(if (isDisabled) 0.50f else 1f, tween(200), label = "catalogAlpha")
-    PaperCard(
-        modifier = Modifier.fillMaxWidth(),
-        container = if (isDisabled) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surface,
-        borderColor = if (isDisabled) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f) else extra.creamLine
-    ) {
+    PaperCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    entry.name,
-                    style = serifTitle(15.sp, FontWeight.Medium),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                FixedMetaLine(
-                    version = entry.version,
-                    trustText = trustLabel(entry.trustLevel.name),
-                    trustTone = trustTone(entry.trustLevel.name),
-                    sizeBytes = entry.sizeBytes,
-                    kindText = if (entry.type == PluginType.ASSET_PACK) "资源包" else "插件"
-                )
-                if (entry.provides.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        entry.provides.forEach { SemanticChip(it, ChipTone.Verdant) }
-                    }
-                }
-                if (entry.description.isNotBlank()) {
-                    Text(
-                        entry.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            Text(
+                entry.name,
+                style = serifTitle(15.sp, FontWeight.Medium),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+            FixedMetaLine(
+                version = entry.version,
+                trustText = trustLabel(entry.trustLevel.name),
+                trustTone = trustTone(entry.trustLevel.name),
+                sizeBytes = entry.sizeBytes,
+                kindText = if (entry.type == PluginType.ASSET_PACK) "资源包" else "插件"
+            )
+            if (entry.provides.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    entry.provides.forEach { SemanticChip(it, ChipTone.Verdant) }
                 }
             }
+            if (entry.description.isNotBlank()) {
+                Text(
+                    entry.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-            if (installTask != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        "${installTask.sourceLabel} · ${buildProgressDetail(installTask)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extra.terracottaDeep
-                    )
-                    val p = installTask.progress
-                    if (p != null) {
-                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            } else if (itemStatus != null) {
+            if (installTask != null && !installed) {
+                InlineInstallProgress(installTask)
+            } else if (!installed && itemStatus != null) {
                 val (ok, msg) = itemStatus
                 Text(
                     if (ok) "✓ $msg" else "✕ $msg",
@@ -855,24 +644,8 @@ private fun CatalogEntryCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (installedEnabled != null) {
-                    TextButton(onClick = onDelete, enabled = !anyBusy) {
-                        Text("删除", color = extra.sage)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    OutlinedButton(
-                        onClick = onInstall,
-                        enabled = !anyBusy && entry.downloads.isNotEmpty(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text(if (installTask != null) "安装中…" else "重装")
-                    }
-                    Spacer(Modifier.weight(1f))
-                    EnableSwitchControl(
-                        enabled = installedEnabled,
-                        actionAllowed = !anyBusy,
-                        onToggle = onToggleEnabled
-                    )
+                if (installed) {
+                    SemanticChip("已安装", ChipTone.Verdant)
                 } else {
                     Button(
                         onClick = onInstall,
@@ -883,6 +656,23 @@ private fun CatalogEntryCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InlineInstallProgress(task: InstallTaskUi) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "${task.sourceLabel} · ${buildProgressDetail(task)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = shuaColors.terracottaDeep
+        )
+        val p = task.progress
+        if (p != null) {
+            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -962,6 +752,11 @@ private fun EnableSwitchControl(
         )
     }
 }
+
+private fun extractManifestDescription(manifestJson: String): String =
+    runCatching {
+        manifestJsonParser.decodeFromString(PluginManifest.serializer(), manifestJson).description.trim()
+    }.getOrDefault("")
 
 private fun formatSizeBytes(sizeBytes: Long): String {
     val mb = sizeBytes / (1024.0 * 1024.0)

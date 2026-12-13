@@ -174,11 +174,29 @@ fun ImportScreen(
         vm.clearNotice()
     }
 
+    if (state.stage == ImportViewModel.Stage.CAMERA_CAPTURE) {
+        androidx.activity.compose.BackHandler { vm.finishCameraCapture() }
+        val lastPage = state.imagePages.lastOrNull()
+        ScanCameraScreen(
+            capturedCount = state.imagePages.size,
+            lastPreviewModel = lastPage?.processedThumbPath ?: lastPage?.previewPath ?: lastPage?.uri,
+            onPhotoCaptured = { uri, name ->
+                vm.addImages(listOf(uri), listOf(name), stayInCamera = true)
+            },
+            onPickFromGallery = {
+                multiImagePicker.launch(arrayOf("image/*"))
+            },
+            onDone = vm::finishCameraCapture,
+            onBack = vm::finishCameraCapture
+        )
+        return
+    }
+
     Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
         CompactTopBar(
             title = when (state.stage) {
                 ImportViewModel.Stage.IDLE -> if (state.targetBankId != null) "继续添加题目" else "导入题库"
-                ImportViewModel.Stage.IMAGE_REVIEW -> "多图整理"
+                ImportViewModel.Stage.IMAGE_REVIEW -> if (state.cameraScanReady) "多图整理与扫描增强" else "多图整理"
                 ImportViewModel.Stage.CHOOSING_PARSE -> "选择解析方式"
                 ImportViewModel.Stage.RUNNING -> "解析中"
                 else -> "确认导入"
@@ -187,6 +205,7 @@ fun ImportScreen(
         )
 
         when (state.stage) {
+            ImportViewModel.Stage.CAMERA_CAPTURE -> Unit
             ImportViewModel.Stage.IDLE -> Column(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -212,13 +231,20 @@ fun ImportScreen(
                     filePicker.launch(arrayOf("*/*"))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryAction("从相册选图 (OCR)", Modifier.weight(1.25f)) {
+                    SecondaryAction(
+                        if (state.cameraScanReady) "拍照 / 多图扫描" else "从相册选图 (OCR)",
+                        Modifier.weight(1.25f)
+                    ) {
                         runCatching {
                             if (android.os.Build.VERSION.SDK_INT >= 33) {
                                 notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                             }
                         }
-                        multiImagePicker.launch(arrayOf("image/*"))
+                        if (state.cameraScanReady) {
+                            vm.openCameraCapture()
+                        } else {
+                            multiImagePicker.launch(arrayOf("image/*"))
+                        }
                     }
                     SecondaryAction("导入 .json / .qbk", Modifier.weight(1f)) {
                         // 各家文件管理器给 .json/.qbk 报的 MIME 不统一，放开类型避免文件变灰选不中
@@ -226,6 +252,13 @@ fun ImportScreen(
                             arrayOf("application/json", "text/plain", "application/octet-stream", "application/zip", "*/*")
                         )
                     }
+                }
+                if (!state.cameraScanReady) {
+                    Text(
+                        "提示：在「扩展中心」安装「拍照扫描导入模块」后，可解锁应用内连拍与 OpenCV 自动纠偏增强。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 // 没有电脑时不至于卡死：把格式规范复制给任意大模型，让它把 OCR 出来的
                 // 乱文本直接整理成可导入的 JSON，存成 .json 用「导入 .json」一步进来
@@ -266,9 +299,38 @@ fun ImportScreen(
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("已选图片顺序与旋转", style = serifTitle(14.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
-                        SemanticChip("${state.imagePages.size} 页", ChipTone.Brand)
+                    if (state.cameraScanReady) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("扫描增强滤镜", style = serifTitle(14.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
+                                SemanticChip("${state.imagePages.size} 页", ChipTone.Brand)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ImportViewModel.ScanFilterMode.entries.forEach { mode ->
+                                    EngineTab(
+                                        text = mode.label,
+                                        selected = state.scanFilter == mode,
+                                        modifier = Modifier.weight(1f)
+                                    ) { vm.setScanFilter(mode) }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("自动纠偏与裁剪", style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "拉正倾斜拍件并优化白底对比度；可点击单页微调四角",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
+                                }
+                                Switch(checked = state.autoDewarp, onCheckedChange = vm::setAutoDewarp)
+                            }
+                        }
+                    } else {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("已选图片顺序与旋转", style = serifTitle(14.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
+                            SemanticChip("${state.imagePages.size} 页", ChipTone.Brand)
+                        }
                     }
                 }
                 LazyColumn(
@@ -281,6 +343,7 @@ fun ImportScreen(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
+                                    .then(if (state.cameraScanReady) Modifier.clickable { vm.openQuadEditor(page.id) } else Modifier)
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -298,6 +361,22 @@ fun ImportScreen(
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    if (state.cameraScanReady) {
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth()
+                                                .background(Color.Black.copy(alpha = 0.56f))
+                                                .padding(vertical = 2.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                "编辑",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -309,7 +388,37 @@ fun ImportScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    if (page.rotationDeg != 0) {
+                                    if (state.cameraScanReady) {
+                                        Text(
+                                            buildString {
+                                                append(if (page.autoDetected) "已识别纸张边界" else "全图区域")
+                                                if (page.rotationDeg != 0) append(" · 旋转 ${page.rotationDeg}°")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = extra.terracottaDeep
+                                        )
+                                        Row(
+                                            Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(extra.terracottaSoft)
+                                                .clickable { vm.openQuadEditor(page.id) }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Crop,
+                                                contentDescription = null,
+                                                tint = extra.terracottaDeep,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                "框选 / 预览",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = extra.terracottaDeep
+                                            )
+                                        }
+                                    } else if (page.rotationDeg != 0) {
                                         Text(
                                             "旋转 ${page.rotationDeg}°",
                                             style = MaterialTheme.typography.labelSmall,
@@ -363,6 +472,18 @@ fun ImportScreen(
                         Icon(Icons.Filled.AddPhotoAlternate, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("加图", style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (state.cameraScanReady) {
+                        OutlinedButton(
+                            onClick = vm::openCameraCapture,
+                            enabled = !state.processingImages,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Filled.AddAPhoto, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("连拍", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                     Button(
                         onClick = { showNextActionDialog = true },
@@ -767,6 +888,18 @@ fun ImportScreen(
                 }
                 state.error?.let { Text(it, color = extra.sage, style = MaterialTheme.typography.bodySmall) }
             }
+        }
+    }
+
+    state.editingQuadPageId?.let { editId ->
+        state.imagePages.firstOrNull { it.id == editId }?.let { page ->
+            ScanQuadEditorDialog(
+                page = page,
+                filter = state.scanFilter,
+                onRenderPreview = vm::renderScanPreview,
+                onDismiss = vm::closeQuadEditor,
+                onConfirm = { quad, rot -> vm.savePageQuad(page.id, quad, rot) }
+            )
         }
     }
 

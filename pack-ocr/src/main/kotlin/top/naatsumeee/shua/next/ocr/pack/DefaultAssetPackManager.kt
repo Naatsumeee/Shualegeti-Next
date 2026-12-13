@@ -40,7 +40,10 @@ class DefaultAssetPackManager(
         const val CAPABILITY_PDF_FONTS_CN = "pdf.fonts.cn"
         const val RAPIDOCR_PACK_ID = "top.naatsumeee.pack.rapidocr-ppv5"
         const val CAPABILITY_RAPIDOCR_PPV5 = "ocr.rapidocr.ppv5"
+        const val CAMERA_SCAN_PACK_ID = "top.naatsumeee.pack.camera-scan"
+        const val CAPABILITY_CAMERA_SCAN = "scan.camera.import"
         private const val DISABLED_MARKER = ".disabled"
+        private const val DESCRIPTION_FILE = ".description.txt"
     }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -73,7 +76,8 @@ class DefaultAssetPackManager(
     override fun installPack(
         packUrl: String,
         expectedSha256: String,
-        expectedSignature: String?
+        expectedSignature: String?,
+        description: String?
     ): Flow<PackDownloadProgress> = flow {
         val tempFile = File(context.cacheDir, "pack_dl_${System.currentTimeMillis()}.pack.zip")
         try {
@@ -110,7 +114,12 @@ class DefaultAssetPackManager(
             emit(PackDownloadProgress("", tempFile.length(), tempFile.length(), "VERIFYING"))
             val bytes = tempFile.readBytes()
             emit(PackDownloadProgress("", tempFile.length(), tempFile.length(), "EXTRACTING"))
-            val info = installPackBytes(bytes, expectedSha256, requireOfficialSignature = true)
+            val info = installPackBytes(
+                bytes = bytes,
+                expectedSha256 = expectedSha256,
+                requireOfficialSignature = true,
+                description = description
+            )
             emit(PackDownloadProgress(info.id, tempFile.length(), tempFile.length(), "DONE"))
         } catch (t: Throwable) {
             emit(PackDownloadProgress("", 0L, 0L, "FAILED"))
@@ -123,7 +132,8 @@ class DefaultAssetPackManager(
     fun installPackBytes(
         bytes: ByteArray,
         expectedSha256: String? = null,
-        requireOfficialSignature: Boolean = true
+        requireOfficialSignature: Boolean = true,
+        description: String? = null
     ): InstalledPackInfo {
         if (!expectedSha256.isNullOrBlank()) {
             val actual = sha256Hex(bytes)
@@ -168,6 +178,10 @@ class DefaultAssetPackManager(
             outFile.parentFile?.mkdirs()
             outFile.writeBytes(data)
         }
+        val resolvedDesc = manifest.description.ifBlank { description?.trim().orEmpty() }
+        if (resolvedDesc.isNotBlank()) {
+            File(stageDir, DESCRIPTION_FILE).writeText(resolvedDesc, Charsets.UTF_8)
+        }
         if (targetDir.exists()) targetDir.deleteRecursively()
         check(stageDir.renameTo(targetDir)) { "无法原子安装资产包到 ${targetDir.absolutePath}" }
 
@@ -180,7 +194,8 @@ class DefaultAssetPackManager(
             verified = verified,
             name = manifest.name.ifBlank { manifest.id },
             enabled = true,
-            sizeBytes = computePackSize(targetDir)
+            sizeBytes = computePackSize(targetDir),
+            description = resolvedDesc
         )
         packsState.value = scanInstalledPacks()
         return info
@@ -219,6 +234,11 @@ class DefaultAssetPackManager(
             if (!packFile.isFile) return@mapNotNull null
             runCatching {
                 val m = json.decodeFromString(AssetPackManifest.serializer(), packFile.readText(Charsets.UTF_8))
+                val sidecarDesc = File(dir, DESCRIPTION_FILE)
+                    .takeIf { it.isFile }
+                    ?.readText(Charsets.UTF_8)
+                    ?.trim()
+                    .orEmpty()
                 InstalledPackInfo(
                     id = m.id,
                     version = m.version,
@@ -228,7 +248,8 @@ class DefaultAssetPackManager(
                     verified = File(dir, "SIGNATURE").isFile,
                     name = m.name.ifBlank { m.id },
                     enabled = !File(dir, DISABLED_MARKER).exists(),
-                    sizeBytes = computePackSize(dir)
+                    sizeBytes = computePackSize(dir),
+                    description = m.description.ifBlank { sidecarDesc }
                 )
             }.getOrNull()
         }.orEmpty()
@@ -236,7 +257,7 @@ class DefaultAssetPackManager(
 
     private fun computePackSize(dir: File): Long =
         dir.walkTopDown()
-            .filter { it.isFile && it.name != DISABLED_MARKER }
+            .filter { it.isFile && it.name != DISABLED_MARKER && it.name != DESCRIPTION_FILE }
             .sumOf { it.length() }
 
     private fun verifyFileHashes(manifestSha: String, entries: Map<String, ByteArray>) {
