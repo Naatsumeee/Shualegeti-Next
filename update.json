@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "versionName": "1.0.0",
+  "version": "1.0.0",
+  "versionCode": 1010,
+  "sha256": "99859074D819EC30922ADF964EAE63B01726428EE9D2C4F25C54F1A8D17464D9",
+  "sizeBytes": 46252917,
+  "notes": "Shualegeti-Next v1.0.0：8+1 模块化轻量底座、内置连拍与 OpenCV 透视纠偏、knowledge-studio v1.2.7 独立热更新插件（大纲导航/神经图谱/离线 KaTeX/AI SVG 原理图/定制 AI 出题）、.kbk 导出与后台持久化、双源按需资源包与 6 套日夜主题。",
+  "releaseNotes": "Shualegeti-Next v1.0.0：8+1 模块化轻量底座、内置连拍与 OpenCV 透视纠偏、knowledge-studio v1.2.7 独立热更新插件（大纲导航/神经图谱/离线 KaTeX/AI SVG 原理图/定制 AI 出题）、.kbk 导出与后台持久化、双源按需资源包与 6 套日夜主题。",
+  "releaseUrl": "https://github.com/Naatsumeee/Shualegeti-Next/releases/tag/v1.0.0",
+  "downloads": [
+    "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/releases/download/v1.0.0/Shualegeti-Next-arm64-v8a-1.0.0.apk",
+    "https://github.com/Naatsumeee/Shualegeti-Next/releases/download/v1.0.0/Shualegeti-Next-arm64-v8a-1.0.0.apk"
+  ],
+  "downloadUrl": "https://gitee.com/Naatsumeee/Shualegeti-Next-Release/releases/download/v1.0.0/Shualegeti-Next-arm64-v8a-1.0.0.apk",
+  "fallbackDownloadUrl": "https://github.com/Naatsumeee/Shualegeti-Next/releases/download/v1.0.0/Shualegeti-Next-arm64-v8a-1.0.0.apk"
+}
