@@ -66,6 +66,6 @@ flowchart TD
 
 ## 4. 插件运行时与资源包生命周期
 
-1. **资源包 (`.pack.zip`)**：`DefaultAssetPackManager` 从 `plugins-index.json`（Gitee Raw → jsDelivr → GitHub Raw）下载包体，校验 SHA-256 与 Ed25519 签名后解压至 `filesDir/packs/<packId>/`，能力立即生效（如 `pdf.fonts.cn`）。
+1. **资源包 (`.pack.zip`)**：`DefaultAssetPackManager` 按用户首选源（Gitee / GitHub，不可用时自动切换）从 `plugins-index.json` 下载包体，校验 SHA-256 与 Ed25519 签名后解压至 `filesDir/packs/<packId>/`，通过 `.disabled` 标记控制启停，能力即时生效（如 `pdf.fonts.cn`、`ocr.rapidocr.ppv5`、`scan.camera.import`）。
 2. **功能插件 (`.shua-plugin`)**：`PluginManager` 校验包内 `manifest.sha256`、`plugin.json` 与签名，经 `PluginTrustEvaluator` 判定 L1/L2/L3 信任级别与权限范围后落库并解压至 `filesDir/plugins/<pluginId>/`。
 3. **WebView 沙箱**：`PluginWebViewScreen` 使用 `WebViewAssetLoader` 将 `https://plugin.shua.local/<pluginId>/` 映射至本地插件目录，禁止明文 File/Content 访问，拦截并校验 `networkAllowlist`，注入当前 6 套主题 CSS 变量，并绑定 `window.ShuaBridge` 到 `HostBridgeDispatcher`。

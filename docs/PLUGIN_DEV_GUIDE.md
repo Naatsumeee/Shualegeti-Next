@@ -33,12 +33,12 @@ Shualegeti-Next 支持两种标准 ZIP 扩展包格式：
   "name": "SVG 思维导图工具",
   "version": "1.0.0",
   "versionCode": 100,
-  "type": "WEBVIEW_UI",
+  "type": "MINIAPP",
   "description": "将知识库节点导出为可编辑 SVG 思维导图",
   "author": "YourName",
   "authorPublicKey": "<Base64 Ed25519 Public Key>",
   "minHostApi": 1,
-  "permissions": ["bank.read", "knowledge.read", "ai.chat", "storage.kv"],
+  "permissions": ["bank.read", "knowledge.read", "ai.chat", "storage.private"],
   "networkAllowlist": [],
   "entry": "dist/index.html",
   "extensionPoints": [
@@ -59,7 +59,7 @@ Shualegeti-Next 支持两种标准 ZIP 扩展包格式：
 |---|---|---|---|
 | **L1** | 官方签名 (`OFFICIAL`) | 宿主内置官方 Ed25519 公钥校验 `manifest.sha256` | 官方插件、官方资源包（默认信任） |
 | **L2** | 社区认证 (`COMMUNITY_VERIFIED`) | 通过官方索引 `plugins-index.json` 收录并校验 SHA-256 / 社区公钥 | 社区共建插件 |
-| **L3** | 第三方自签名 (`THIRD_PARTY_TOFU`) | 首次安装时记录 `authorPublicKey` 指纹（TOFU）；需用户开启「允许第三方扩展」并确认 | 本地调试、独立分发 |
+| **L3** | 第三方自签名 (`THIRD_PARTY_SIGNED` / `TOFU`) | 首次安装时记录 `authorPublicKey` 指纹（TOFU）；需用户开启「允许第三方扩展」并确认 | 本地调试、独立分发 |
 
 使用仓库内脚本打包并签名：
 
@@ -80,7 +80,7 @@ WebView 页面可通过 `window.ShuaBridge.postMessage(JSON.stringify({ jsonrpc:
 - `knowledge.*`：`listBases`、`getNodes`（需 `knowledge.read`）；`upsertNode`（需 `knowledge.write`）
 - `ai.*`：`chat`、`chatStream`（需 `ai.chat`，走宿主配置模型并受每日配额约束）
 - `asset.*`：`listByOwner`、`readAsDataUrl`（需 `asset.read`）
-- `storage.*`：`get`、`set`、`delete`（需 `storage.kv`，按插件 ID 隔离存储）
+- `storage.*`：`get`、`set`、`delete`（需 `storage.private`，按插件 ID 隔离存储）
 
 ## 5. 主题 CSS 变量自动注入
 
