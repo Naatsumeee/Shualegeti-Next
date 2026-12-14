@@ -93,6 +93,11 @@ fun ExamReportScreen(
         val bid = report?.items?.firstOrNull()?.question?.bankId
         aiBankId = if (bid != null && NextHost.container.bankRepo.getBank(bid)?.aiCategory != null) bid else null
     }
+    val installedPlugins by remember { NextHost.container.database.pluginDao().observeAll() }
+        .collectAsState(initial = emptyList())
+    val knowledgeSuiteReady = installedPlugins.any {
+        it.pluginId == top.naatsumeee.shua.next.contract.plugin.OfficialPluginIds.KNOWLEDGE_STUDIO && it.enabled
+    }
     val extra = shuaColors
 
     Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
@@ -152,7 +157,7 @@ fun ExamReportScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         val reportBankId = aiBankId
-                        if (reportBankId != null && onOpenAiReport != null) {
+                        if (knowledgeSuiteReady && reportBankId != null && onOpenAiReport != null) {
                             androidx.compose.material3.OutlinedButton(
                                 onClick = { onOpenAiReport(reportBankId) },
                                 modifier = Modifier.fillMaxWidth(),

@@ -11,6 +11,10 @@ enum class PluginType {
     RESOURCE_PACK
 }
 
+object OfficialPluginIds {
+    const val KNOWLEDGE_STUDIO = "top.naatsumeee.plugin.knowledge-studio"
+}
+
 /**
  * 三级信任模型 + 未签名隔离：
  * - OFFICIAL: L1 官方 Ed25519 私钥签名（top.naatsumeee.* 强制要求此级）
@@ -29,7 +33,9 @@ enum class PluginTrustLevel {
 @Serializable
 enum class PermissionScope(val id: String) {
     BANK_READ("bank.read"),
+    BANK_WRITE("bank.write"),
     KNOWLEDGE_READ("knowledge.read"),
+    KNOWLEDGE_WRITE("knowledge.write"),
     NOTE_WRITE("note.write"),
     ATTACHMENT_WRITE("attachment.write"),
     AI_CHAT("ai.chat"),

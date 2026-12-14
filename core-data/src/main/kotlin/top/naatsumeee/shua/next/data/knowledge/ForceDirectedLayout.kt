@@ -209,6 +209,50 @@ class ForceGraphSimulation private constructor(
         reheat(0.32f)
     }
 
+    /**
+     * 画布拖拽（平移）惯性冲量：画布朝 dx/dy 方向移动时，对每个未钉住节点按层级加权
+     * 施加反向速度，让图谱像有质量的实体被整体甩动后经阻尼自然静止。
+     */
+    fun applyPanImpulse(worldDx: Float, worldDy: Float) {
+        if (hypot(worldDx, worldDy) < 0.05f) return
+        var applied = false
+        for (b in bodies) {
+            if (b.pinned) continue
+            val depthWeight = when (b.depth) {
+                0 -> 0.55f
+                1 -> 0.85f
+                else -> 1.15f
+            }
+            val factor = 0.042f * depthWeight
+            val dvx = (-worldDx * factor).coerceIn(-12f, 12f)
+            val dvy = (-worldDy * factor).coerceIn(-12f, 12f)
+            b.vx += dvx
+            b.vy += dvy
+            applied = true
+        }
+        if (applied) reheat(0.16f)
+    }
+
+    /**
+     * 缩放（捏合 / 双指）惯性冲量：远离缩放中心的节点获得与距离成正比的微弱径向弹性速度，
+     * 模拟真实弹性织物被拉伸 / 挤压后的余韵。
+     */
+    fun applyZoomImpulse(worldCenterX: Float, worldCenterY: Float, zoomRatio: Float) {
+        val delta = (zoomRatio - 1f).coerceIn(-0.25f, 0.25f)
+        if (kotlin.math.abs(delta) < 0.002f) return
+        val k = delta * 0.032f
+        var applied = false
+        for (b in bodies) {
+            if (b.pinned) continue
+            val dvx = ((b.x - worldCenterX) * k).coerceIn(-10f, 10f)
+            val dvy = ((b.y - worldCenterY) * k).coerceIn(-10f, 10f)
+            b.vx += dvx
+            b.vy += dvy
+            applied = true
+        }
+        if (applied) reheat(0.15f)
+    }
+
     fun warmUp(steps: Int = 90) {
         alpha = 1f
         repeat(steps) {
@@ -652,5 +696,135 @@ object GraphLabelFormatter {
         } else {
             FormattedLabel(boldPrefix = null, body = clipped)
         }
+    }
+}
+
+/**
+ * 稳定密度标签布局器：
+ * - 只依赖「全图世界坐标 × 评估缩放」，平移 / 视口变化绝不触发重新计算，标签不会随手指抖动跳变；
+ * - 以优先度、层级、度数排序，每个标签固定锚定在节点正下方，通过两档截断 + 局部网格密度上限控制显示数量；
+ * - 缩放变化超过阈值时由 [StableLabelLayout.shouldReevaluateLabels] 判定是否需要重算。
+ */
+object StableLabelLayout {
+    data class NodeLabelSpec(
+        val id: Long,
+        val rawTitle: String,
+        val worldX: Float,
+        val worldY: Float,
+        val worldRadius: Float,
+        val depth: Int,
+        val degree: Int,
+        val priority: Int,
+        val isPinnedVisible: Boolean = false
+    )
+
+    data class Result(
+        val visibleIds: Set<Long>,
+        val formattedById: Map<Long, GraphLabelFormatter.FormattedLabel>
+    )
+
+    /** 当前缩放相对上次评估缩放变化超过 [thresholdRatio]（或尚未评估过）时才需重算 */
+    fun shouldReevaluateLabels(
+        currentScale: Float,
+        lastEvalScale: Float,
+        thresholdRatio: Float = 0.12f
+    ): Boolean = lastEvalScale <= 0f ||
+        kotlin.math.abs(currentScale - lastEvalScale) / lastEvalScale >= thresholdRatio
+
+    fun compute(
+        nodes: List<NodeLabelSpec>,
+        evalScale: Float,
+        nodeScale: Float,
+        densityPx: Float,
+        measureWidth: (text: String, isEmphasized: Boolean) -> Float
+    ): Result {
+        if (nodes.isEmpty()) return Result(emptySet(), emptyMap())
+
+        val sorted = nodes.sortedWith(
+            compareByDescending<NodeLabelSpec> { it.priority }
+                .thenBy { it.depth }
+                .thenByDescending { it.degree }
+                .thenBy { it.id }
+        )
+
+        val cellW = 160f * densityPx
+        val cellH = 110f * densityPx
+        val maxNonFocusPerCell = when {
+            evalScale < 0.65f -> 2
+            evalScale < 1.0f -> 3
+            evalScale < 1.4f -> 5
+            else -> 8
+        }
+        val crowdBoost = if (nodes.size > 80 && evalScale < 0.9f) 1.35f else 1f
+        val padX = 8f * densityPx * crowdBoost
+        val padY = 6f * densityPx * crowdBoost
+        val labelH = 16f * densityPx
+
+        val visibleIds = LinkedHashSet<Long>()
+        val formattedById = LinkedHashMap<Long, GraphLabelFormatter.FormattedLabel>()
+        val kept = ArrayList<FloatArray>(sorted.size)
+        val cellCounts = HashMap<Long, Int>()
+
+        fun overlapsKept(left: Float, top: Float, right: Float, bottom: Float): Boolean =
+            kept.any { r ->
+                left < r[2] + padX &&
+                    right + padX > r[0] &&
+                    top < r[3] + padY &&
+                    bottom + padY > r[1]
+            }
+
+        for (n in sorted) {
+            val sx = n.worldX * evalScale
+            val sy = n.worldY * evalScale
+            val screenR = (n.worldRadius * nodeScale * evalScale).coerceAtLeast(4f * densityPx)
+            val top = sy + screenR + 5f * densityPx
+            val bottom = top + labelH
+
+            val cx = kotlin.math.floor(sx / cellW).toInt()
+            val cy = kotlin.math.floor(sy / cellH).toInt()
+            val cellKey = (cx.toLong() shl 32) or (cy.toLong() and 0xffffffffL)
+
+            val isFocus = n.isPinnedVisible || n.depth == 0
+            val emphasized = isFocus
+            val preferredLen = when {
+                n.isPinnedVisible -> 18
+                evalScale >= 1.25f -> 16
+                evalScale >= 0.82f -> 11
+                else -> 8
+            }
+            val lengths = listOf(preferredLen, max(5, (preferredLen * 0.65f).toInt())).distinct()
+
+            var firstFormatted: GraphLabelFormatter.FormattedLabel? = null
+            var accepted = false
+            for (len in lengths) {
+                val fmt = GraphLabelFormatter.formatWithMaxLen(n.rawTitle, len)
+                if (firstFormatted == null) firstFormatted = fmt
+                val w = measureWidth(fmt.fullText, emphasized) + 10f * densityPx
+                val left = sx - w / 2f
+                val right = sx + w / 2f
+                val noOverlap = !overlapsKept(left, top, right, bottom)
+                val budgetOk = isFocus || (cellCounts[cellKey] ?: 0) < maxNonFocusPerCell
+                if (noOverlap && budgetOk) {
+                    kept += floatArrayOf(left, top, right, bottom)
+                    visibleIds += n.id
+                    formattedById[n.id] = fmt
+                    if (!isFocus) cellCounts[cellKey] = (cellCounts[cellKey] ?: 0) + 1
+                    accepted = true
+                    break
+                }
+            }
+
+            // 钉住的可见节点（选中 / 编辑中）即使重叠也强制保留，取第一档截断文本
+            if (!accepted && n.isPinnedVisible) {
+                val fmt = firstFormatted
+                    ?: GraphLabelFormatter.formatWithMaxLen(n.rawTitle, lengths.first())
+                val w = measureWidth(fmt.fullText, true) + 10f * densityPx
+                kept += floatArrayOf(sx - w / 2f, top, sx + w / 2f, bottom)
+                visibleIds += n.id
+                formattedById[n.id] = fmt
+            }
+        }
+
+        return Result(visibleIds, formattedById)
     }
 }

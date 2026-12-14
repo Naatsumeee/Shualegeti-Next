@@ -47,29 +47,172 @@ object KnowledgeJsonParser {
         val weight: Float = 1f
     )
 
-    /** 从响应文本中提取最外层 JSON 对象文本（自动去除 ```json 围栏） */
+    /** 从响应文本中提取最外层 JSON 对象或数组文本（自动去除 ```json 围栏） */
     fun extractJsonObjectText(raw: String): String {
-        val cleaned = raw.trim()
+        val trimmed = raw.trim()
+        val fence = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(trimmed)
+        val cleaned = (fence?.groupValues?.get(1) ?: trimmed)
             .removePrefix("```json")
             .removePrefix("```JSON")
             .removePrefix("```")
             .removeSuffix("```")
             .trim()
-        val start = cleaned.indexOf('{')
-        val end = cleaned.lastIndexOf('}')
+        val startObj = cleaned.indexOf('{')
+        val startArr = cleaned.indexOf('[')
+        val start = when {
+            startObj >= 0 && (startArr < 0 || startObj < startArr) -> startObj
+            startArr >= 0 -> startArr
+            else -> -1
+        }
+        val end = maxOf(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'))
         return if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+    }
+
+    /**
+     * 修复大模型常见 JSON 格式瑕疵：
+     * 1) 字符串内未转义的 LaTeX 反斜杠（如 `\alpha`、`\frac`、`\text`、`\sqrt`、`\sum`、`\{`）；
+     * 2) 字符串内裸换行/制表符；
+     * 3) 对象或数组末尾多余逗号。
+     */
+    internal fun repairJsonText(text: String): String {
+        val sb = StringBuilder(text.length + 64)
+        var inStr = false
+        var i = 0
+        val len = text.length
+        val latexWordAfterEsc = setOf("frac", "text", "times", "theta", "to", "rightarrow", "rho", "beta", "binom", "nabla", "neq", "nu", "bar", "bf", "big")
+        while (i < len) {
+            val ch = text[i]
+            if (!inStr) {
+                if (ch == '"') {
+                    inStr = true
+                    sb.append(ch)
+                } else if (ch == ',') {
+                    // Skip trailing comma before } or ]
+                    var j = i + 1
+                    while (j < len && text[j].isWhitespace()) j++
+                    if (j < len && (text[j] == '}' || text[j] == ']')) {
+                        // drop trailing comma
+                    } else {
+                        sb.append(ch)
+                    }
+                } else {
+                    sb.append(ch)
+                }
+                i++
+            } else {
+                when (ch) {
+                    '"' -> {
+                        inStr = false
+                        sb.append(ch)
+                        i++
+                    }
+                    '\n' -> { sb.append("\\n"); i++ }
+                    '\r' -> { sb.append("\\r"); i++ }
+                    '\t' -> { sb.append("\\t"); i++ }
+                    '\\' -> {
+                        if (i + 1 >= len) {
+                            sb.append("\\\\")
+                            i++
+                        } else {
+                            val next = text[i + 1]
+                            val isUnicode = next == 'u' && i + 5 < len &&
+                                (2..5).all { k -> text[i + k].lowercaseChar() in '0'..'9' || text[i + k].lowercaseChar() in 'a'..'f' }
+                            val isBasicValid = next in charArrayOf('"', '\\', '/', 'b', 'f', 'n', 'r', 't')
+                            var isLatexConflict = false
+                            if (next in charArrayOf('f', 't', 'r', 'b', 'n')) {
+                                val word = StringBuilder().apply {
+                                    var k = i + 1
+                                    while (k < len && text[k] in 'a'..'z') {
+                                        append(text[k])
+                                        k++
+                                    }
+                                }.toString()
+                                if (word in latexWordAfterEsc) isLatexConflict = true
+                            }
+                            if ((isBasicValid && !isLatexConflict) || isUnicode) {
+                                sb.append('\\').append(next)
+                                i += 2
+                            } else {
+                                sb.append("\\\\")
+                                i++
+                            }
+                        }
+                    }
+                    else -> {
+                        if (ch.code < 0x20) sb.append(' ') else sb.append(ch)
+                        i++
+                    }
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    /** 截断 JSON 抢救：从未闭合的 `"nodes": [...]` 中逐个提取完整 `{...}` 节点对象 */
+    private fun salvageTruncatedNodes(text: String): List<JsonObject> {
+        val nodesKeyIdx = text.indexOf("\"nodes\"")
+        val arrStart = if (nodesKeyIdx >= 0) text.indexOf('[', nodesKeyIdx) else text.indexOf('[')
+        if (arrStart < 0) return emptyList()
+        val out = mutableListOf<JsonObject>()
+        var inStr = false
+        var escaped = false
+        var depth = 0
+        var objStart = -1
+        for (i in (arrStart + 1) until text.length) {
+            val ch = text[i]
+            if (inStr) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') inStr = false
+                continue
+            }
+            when (ch) {
+                '"' -> inStr = true
+                '{' -> {
+                    if (depth == 0) objStart = i
+                    depth++
+                }
+                '}' -> {
+                    if (depth > 0) {
+                        depth--
+                        if (depth == 0 && objStart >= 0) {
+                            val slice = text.substring(objStart, i + 1)
+                            runCatching { JsonCodec.json.parseToJsonElement(slice).jsonObject }.getOrNull()?.let {
+                                out += it
+                            }
+                            objStart = -1
+                        }
+                    }
+                }
+                ']' -> if (depth == 0) break
+            }
+        }
+        return out
     }
 
     fun parseBatch(raw: String): ParsedKnowledgeBatch {
         val text = extractJsonObjectText(raw)
-        val root = JsonCodec.json.parseToJsonElement(text).jsonObject
-        val rawNodes = root["nodes"]?.jsonArray ?: JsonArray(emptyList())
+        val parsedRoot: JsonElement? = runCatching { JsonCodec.json.parseToJsonElement(text) }.getOrNull()
+            ?: runCatching { JsonCodec.json.parseToJsonElement(repairJsonText(text)) }.getOrNull()
+
+        val rawNodeObjs: List<JsonObject>
+        val rawLinksArr: JsonArray
+        if (parsedRoot is JsonObject) {
+            rawNodeObjs = parsedRoot["nodes"]?.jsonArray?.mapNotNull { runCatching { it.jsonObject }.getOrNull() }.orEmpty()
+            rawLinksArr = parsedRoot["links"]?.jsonArray ?: JsonArray(emptyList())
+        } else if (parsedRoot is JsonArray) {
+            rawNodeObjs = parsedRoot.mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+            rawLinksArr = JsonArray(emptyList())
+        } else {
+            val repaired = repairJsonText(text)
+            rawNodeObjs = salvageTruncatedNodes(repaired).ifEmpty { salvageTruncatedNodes(text) }
+            rawLinksArr = JsonArray(emptyList())
+        }
 
         val seenIds = linkedSetOf<String>()
         val preliminary = mutableListOf<NodeDraft>()
 
-        rawNodes.forEachIndexed { idx, el ->
-            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@forEachIndexed
+        rawNodeObjs.forEachIndexed { idx, obj ->
             val title = obj.str("title").orEmpty().trim()
             val content = obj.str("contentMarkdown")
                 ?: obj.str("content")
@@ -110,9 +253,8 @@ object KnowledgeJsonParser {
             node.copy(parentTempId = safeParent)
         }
 
-        val rawLinks = root["links"]?.jsonArray ?: JsonArray(emptyList())
         val linkDedup = linkedSetOf<Triple<String, String, String>>()
-        val links = rawLinks.mapNotNull { el ->
+        val links = rawLinksArr.mapNotNull { el ->
             val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
             val from = obj.str("fromTempId")?.trim() ?: obj.str("from")?.trim() ?: return@mapNotNull null
             val to = obj.str("toTempId")?.trim() ?: obj.str("to")?.trim() ?: return@mapNotNull null

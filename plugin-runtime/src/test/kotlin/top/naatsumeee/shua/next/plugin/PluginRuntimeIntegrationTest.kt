@@ -76,7 +76,7 @@ class PluginRuntimeIntegrationTest {
             override suspend fun uninstallPack(packId: String) = Result.success(Unit)
         }
         val stubAi = object : AiGateway {
-            override fun streamChat(callerId: String, role: AiTaskRole, messages: List<AiMessage>, maxTokens: Int, temperature: Float?) =
+            override fun streamChat(callerId: String, role: AiTaskRole, messages: List<AiMessage>, maxTokens: Int, temperature: Float?, jsonMode: Boolean) =
                 kotlinx.coroutines.flow.flowOf<AiStreamChunk>()
             override suspend fun embed(callerId: String, texts: List<String>) = Result.success(emptyList<FloatArray>())
         }

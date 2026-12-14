@@ -23,7 +23,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = generatedVersionCode
-        versionName = "0.1.0"
+        versionName = "1.0.0"
     }
 
     val keystorePropsFile = (project.findProperty("keystorePropertiesFile") as String?)
@@ -125,7 +125,6 @@ dependencies {
     implementation(project(":pack-ocr"))
     implementation(project(":plugin-runtime"))
     implementation(project(":feature-study"))
-    implementation(project(":feature-knowledge"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

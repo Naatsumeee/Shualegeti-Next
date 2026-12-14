@@ -107,6 +107,11 @@ fun SettingsScreen(
     val vm: SettingsViewModel = viewModel()
     val providers by vm.providers.collectAsState()
     val ui by vm.ui.collectAsState()
+    val installedPlugins by remember { top.naatsumeee.shua.next.data.NextHost.container.database.pluginDao().observeAll() }
+        .collectAsState(initial = emptyList())
+    val knowledgeSuiteReady = installedPlugins.any {
+        it.pluginId == top.naatsumeee.shua.next.contract.plugin.OfficialPluginIds.KNOWLEDGE_STUDIO && it.enabled
+    }
     val test by vm.test.collectAsState()
     val bal by vm.balance.collectAsState()
     val usage by vm.usage.collectAsState()
@@ -391,13 +396,16 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxWidth().height(28.dp)
                             )
                         }
-                        DividerLine()
-                        SettingSwitchRow(
-                            title = "底部导航显示「知识库」Tab",
-                            subtitle = "开启后底部悬浮栏固定显示知识库入口；关闭时也可从题库页顶栏或题库详情进入",
-                            checked = ui.showKnowledgeTab,
-                            onCheckedChange = vm::setShowKnowledgeTab
-                        )
+                        // 知识库扩展包未安装/禁用时隐藏该开关，不改写 DataStore 中的原值
+                        if (knowledgeSuiteReady) {
+                            DividerLine()
+                            SettingSwitchRow(
+                                title = "底部导航显示「知识库」Tab",
+                                subtitle = "开启后底部悬浮栏固定显示知识库入口；关闭时也可从题库页顶栏或题库详情进入",
+                                checked = ui.showKnowledgeTab,
+                                onCheckedChange = vm::setShowKnowledgeTab
+                            )
+                        }
                     }
                 }
             }

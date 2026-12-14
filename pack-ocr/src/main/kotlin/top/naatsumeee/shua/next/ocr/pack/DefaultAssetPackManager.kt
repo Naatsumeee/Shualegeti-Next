@@ -40,8 +40,6 @@ class DefaultAssetPackManager(
         const val CAPABILITY_PDF_FONTS_CN = "pdf.fonts.cn"
         const val RAPIDOCR_PACK_ID = "top.naatsumeee.pack.rapidocr-ppv5"
         const val CAPABILITY_RAPIDOCR_PPV5 = "ocr.rapidocr.ppv5"
-        const val CAMERA_SCAN_PACK_ID = "top.naatsumeee.pack.camera-scan"
-        const val CAPABILITY_CAMERA_SCAN = "scan.camera.import"
         private const val DISABLED_MARKER = ".disabled"
         private const val DESCRIPTION_FILE = ".description.txt"
     }

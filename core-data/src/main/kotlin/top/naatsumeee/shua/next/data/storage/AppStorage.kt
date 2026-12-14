@@ -36,6 +36,8 @@ object AppStorage {
     fun pluginsDir(context: Context): File = ensureDir(File(context.filesDir, DIR_PLUGINS))
     fun pluginPrivateDir(context: Context, pluginId: String): File =
         ensureDir(File(pluginsDir(context), "$pluginId/private"))
+    fun pluginJobsDir(context: Context): File =
+        ensureDir(File(context.filesDir, "plugin_jobs"))
 
     fun importRawFile(context: Context, jobId: String): File = File(importDir(context), "raw_$jobId.txt")
     fun knowledgeSourceFile(context: Context, key: String): File = File(importDir(context), "kb_src_$key.txt")

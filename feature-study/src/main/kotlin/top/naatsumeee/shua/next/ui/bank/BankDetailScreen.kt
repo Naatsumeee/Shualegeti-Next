@@ -100,6 +100,11 @@ fun BankDetailScreen(
     val snackbar = remember { SnackbarHostState() }
     val settings by remember { NextHost.container.settings.settings }
         .collectAsState(initial = AppSettings())
+    val installedPlugins by remember { NextHost.container.database.pluginDao().observeAll() }
+        .collectAsState(initial = emptyList())
+    val knowledgeSuiteReady = installedPlugins.any {
+        it.pluginId == top.naatsumeee.shua.next.contract.plugin.OfficialPluginIds.KNOWLEDGE_STUDIO && it.enabled
+    }
     val extra = shuaColors
 
     LaunchedEffect(exportMsg) {
@@ -247,7 +252,7 @@ fun BankDetailScreen(
                 item {
                     PaperCard(Modifier.fillMaxWidth()) {
                         Column {
-                            if (!b.isGroup && b.aiCategory != null) {
+                            if (knowledgeSuiteReady && !b.isGroup && b.aiCategory != null) {
                                 ActionRow(
                                     title = "知识点掌握数据报告",
                                     subtitle = "查看各知识点正确率、薄弱点排行并一键针对薄弱点再出题",
@@ -255,7 +260,7 @@ fun BankDetailScreen(
                                 )
                                 Divider()
                             }
-                            if (!b.isGroup && b.aiCategory == null) {
+                            if (knowledgeSuiteReady && !b.isGroup && b.aiCategory == null) {
                                 ActionRow(
                                     title = "提炼为知识库 · 神经图谱 / AI 出题",
                                     subtitle = "按自定义风格提炼树状知识点与关联图谱，并针对薄弱点出题",

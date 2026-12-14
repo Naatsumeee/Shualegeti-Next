@@ -123,6 +123,7 @@ fun BankListScreen(
     onSearch: () -> Unit,
     onOpenKnowledge: () -> Unit = {},
     onOpenAiFolder: () -> Unit = {},
+    knowledgeSuiteReady: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val vm: BankListViewModel = viewModel()
@@ -151,7 +152,8 @@ fun BankListScreen(
     val activeAiSessions = aiSessions.filter { it.status == "GENERATING" }
     val aiFolderBanks = allBanks.filter { it.aiCategory != null && !it.archived }
     val aiCategoryCount = aiFolderBanks.mapNotNull { it.aiCategory }.distinct().size
-    val showAiFolder = aiFolderBanks.isNotEmpty() || activeAiSessions.isNotEmpty()
+    // 知识库扩展包未安装/被禁用时仅隐藏入口，不删除本地 AI 题库与会话数据
+    val showAiFolder = knowledgeSuiteReady && (aiFolderBanks.isNotEmpty() || activeAiSessions.isNotEmpty())
     // 归档的默认收起来，只在最下面留一个小字按钮
     // 已归组的子题库只从对应题库组进入；AI 出题库默认只在「AI出题」文件夹内，勾选「移动到主页」后在顶层显示。
     val topLevelBanks = allBanks.filter { it.groupId == null && (it.aiCategory == null || it.showOnHome) }
@@ -197,12 +199,14 @@ fun BankListScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                 }
-                top.naatsumeee.shua.next.ui.theme.GlassIconButton(
-                    icon = Icons.Filled.Hub,
-                    contentDescription = "知识库",
-                    onClick = onOpenKnowledge
-                )
-                Spacer(Modifier.width(6.dp))
+                if (knowledgeSuiteReady) {
+                    top.naatsumeee.shua.next.ui.theme.GlassIconButton(
+                        icon = Icons.Filled.Hub,
+                        contentDescription = "知识库",
+                        onClick = onOpenKnowledge
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 top.naatsumeee.shua.next.ui.theme.GlassIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = "搜索",

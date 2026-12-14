@@ -30,7 +30,8 @@ class DefaultAiGateway(
         role: AiTaskRole,
         messages: List<AiMessage>,
         maxTokens: Int,
-        temperature: Float?
+        temperature: Float?,
+        jsonMode: Boolean
     ): Flow<AiStreamChunk> = callbackFlow {
         if (role != AiTaskRole.TEXT_DEFAULT && role != AiTaskRole.DEEP_REASONING) {
             trySend(
@@ -57,7 +58,11 @@ class DefaultAiGateway(
             }
 
             val mappedMessages = messages.map { ChatMessage(role = it.role, content = it.content) }
-            val effort = if (role == AiTaskRole.DEEP_REASONING) ReasoningEffort.HIGH else null
+            val effort = when {
+                role == AiTaskRole.DEEP_REASONING -> ReasoningEffort.HIGH
+                jsonMode -> ReasoningEffort.NONE
+                else -> null
+            }
             val categoryName = if (callerId.startsWith("plugin:")) {
                 "PLUGIN:${callerId.removePrefix("plugin:")}"
             } else {
@@ -73,7 +78,7 @@ class DefaultAiGateway(
                 llmClient.chatStreamMessages(
                     provider = provider,
                     messages = mappedMessages,
-                    jsonMode = false,
+                    jsonMode = jsonMode,
                     temperature = temperature?.toDouble() ?: provider.temperature.toDouble(),
                     maxTokens = maxTokens,
                     reasoningEffort = effort,

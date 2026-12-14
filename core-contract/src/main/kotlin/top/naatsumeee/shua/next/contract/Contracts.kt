@@ -24,7 +24,7 @@ data class GraphSettings(
     val showArrows: Boolean = false,
     val textAlpha: Float = 1.0f,
     val nodeScale: Float = 1.0f,
-    val linkThickness: Float = 1.0f,
+    val linkThickness: Float = 1.55f,
     val centerForce: Float = 0.52f,
     val repelForce: Float = 10.0f,
     val linkForce: Float = 1.0f,
@@ -32,8 +32,8 @@ data class GraphSettings(
 ) {
     fun clamped(): GraphSettings = copy(
         textAlpha = textAlpha.coerceIn(0f, 1f),
-        nodeScale = nodeScale.coerceIn(0.5f, 2.0f),
-        linkThickness = linkThickness.coerceIn(0.4f, 2.5f),
+        nodeScale = nodeScale.coerceIn(0.5f, 2.2f),
+        linkThickness = linkThickness.coerceIn(0.5f, 3.0f),
         centerForce = centerForce.coerceIn(0f, 1.0f),
         repelForce = repelForce.coerceIn(1f, 20f),
         linkForce = linkForce.coerceIn(0.1f, 2.0f),
@@ -79,7 +79,8 @@ interface AiGateway {
         role: AiTaskRole,
         messages: List<AiMessage>,
         maxTokens: Int = 2048,
-        temperature: Float? = null
+        temperature: Float? = null,
+        jsonMode: Boolean = false
     ): Flow<AiStreamChunk>
 
     suspend fun embed(callerId: String, texts: List<String>): Result<List<FloatArray>>

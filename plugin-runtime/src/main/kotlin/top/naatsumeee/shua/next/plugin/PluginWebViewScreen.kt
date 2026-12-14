@@ -1,16 +1,32 @@
 package top.naatsumeee.shua.next.plugin
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -22,9 +38,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,7 +73,12 @@ fun PluginWebViewScreen(
     pluginId: String,
     route: String = "/",
     dispatcher: HostBridgeDispatcher,
-    onBack: () -> Unit
+    immersive: Boolean = false,
+    active: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    onPickDocumentText: (suspend (Context, Uri) -> String)? = null,
+    onBottomBarVisibilityChange: (Boolean) -> Unit = {},
+    onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -65,6 +89,97 @@ fun PluginWebViewScreen(
     var grantedPerms by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var themeTokens by remember { mutableStateOf<ThemeTokensDto?>(null) }
+
+    var pendingPickUri by remember { mutableStateOf<CompletableDeferred<Uri?>?>(null) }
+    var pendingExportBytes by remember { mutableStateOf<Pair<ByteArray, CompletableDeferred<Boolean>>?>(null) }
+
+    val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val def = pendingPickUri
+        pendingPickUri = null
+        def?.complete(uri)
+    }
+
+    val createDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val pair = pendingExportBytes
+        pendingExportBytes = null
+        if (pair == null) return@rememberLauncherForActivityResult
+        val (bytes, def) = pair
+        if (uri == null) {
+            def.complete(false)
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: error("无法写入文件")
+                true
+            }.getOrDefault(false)
+            def.complete(ok)
+        }
+    }
+
+    var jsCanGoBack by remember { mutableStateOf(false) }
+
+    DisposableEffect(dispatcher, context, onBack, onPickDocumentText, active) {
+        if (!active) return@DisposableEffect onDispose { }
+        val previousBridge = dispatcher.uiBridge
+        val bridge = object : PluginHostUiBridge {
+            override suspend fun pickFileText(): Pair<String, String>? {
+                val def = CompletableDeferred<Uri?>()
+                withContext(Dispatchers.Main) {
+                    pendingPickUri?.cancel()
+                    pendingPickUri = def
+                    openDocLauncher.launch(arrayOf("*/*"))
+                }
+                val uri = def.await() ?: return null
+                val name = queryDisplayName(context, uri) ?: "document"
+                val text = withContext(Dispatchers.IO) {
+                    if (onPickDocumentText != null) {
+                        onPickDocumentText.invoke(context, uri)
+                    } else {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    }
+                }
+                return name to text
+            }
+
+            override suspend fun pickFileBase64(): Pair<String, String>? {
+                val def = CompletableDeferred<Uri?>()
+                withContext(Dispatchers.Main) {
+                    pendingPickUri?.cancel()
+                    pendingPickUri = def
+                    openDocLauncher.launch(arrayOf("*/*"))
+                }
+                val uri = def.await() ?: return null
+                val name = queryDisplayName(context, uri) ?: "file.bin"
+                val b64 = withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    Base64.encodeToString(bytes, Base64.NO_WRAP)
+                }
+                return name to b64
+            }
+
+            override suspend fun exportBinaryFile(suggestedName: String, mimeType: String, bytes: ByteArray): Boolean {
+                val def = CompletableDeferred<Boolean>()
+                withContext(Dispatchers.Main) {
+                    pendingExportBytes?.second?.complete(false)
+                    pendingExportBytes = bytes to def
+                    createDocLauncher.launch(suggestedName)
+                }
+                return def.await()
+            }
+
+            override fun closePlugin() {
+                onBack?.invoke()
+            }
+        }
+        dispatcher.uiBridge = bridge
+        onDispose {
+            if (dispatcher.uiBridge === bridge) dispatcher.uiBridge = previousBridge
+        }
+    }
 
     LaunchedEffect(pluginId) {
         val container = NextHost.container
@@ -89,10 +204,20 @@ fun PluginWebViewScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .safeTopPadding()
-            .safeBottomPadding()
+            .let {
+                if (immersive) {
+                    val topPad = contentPadding.calculateTopPadding()
+                    val bottomPad = contentPadding.calculateBottomPadding()
+                    if (topPad > 0.dp || bottomPad > 0.dp) it.padding(contentPadding)
+                    else it.safeTopPadding().safeBottomPadding()
+                } else {
+                    it.safeTopPadding().safeBottomPadding()
+                }
+            }
     ) {
-        CompactTopBar(title = title, onBack = onBack)
+        if (!immersive) {
+            CompactTopBar(title = title, onBack = onBack)
+        }
 
         if (errorMsg != null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -108,12 +233,31 @@ fun PluginWebViewScreen(
         val allowedHosts = remember(m) { m.networkAllowlist.map { it.lowercase() }.toSet() }
 
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
+        val bgArgb = MaterialTheme.colorScheme.background.toArgb()
         DisposableEffect(Unit) {
             onDispose { webViewRef?.destroy() }
         }
+        LaunchedEffect(active, webViewRef) {
+            if (active) {
+                webViewRef?.evaluateJavascript("window.__shuaOnResume && window.__shuaOnResume();", null)
+            }
+        }
 
-        LaunchedEffect(themeTokens, webViewRef) {
+        BackHandler(enabled = active && (onBack != null || jsCanGoBack)) {
+            val wv = webViewRef
+            if (wv != null) {
+                wv.evaluateJavascript("window.__shuaHandleBack ? String(window.__shuaHandleBack()) : 'false'") { res ->
+                    val handled = res?.trim('"') == "true"
+                    if (!handled) onBack?.invoke()
+                }
+            } else {
+                onBack?.invoke()
+            }
+        }
+
+        LaunchedEffect(themeTokens, webViewRef, bgArgb) {
             val wv = webViewRef ?: return@LaunchedEffect
+            wv.setBackgroundColor(bgArgb)
             val tokens = themeTokens ?: return@LaunchedEffect
             val cssJs = buildThemeCssInjectionJs(tokens)
             wv.evaluateJavascript(cssJs, null)
@@ -121,22 +265,49 @@ fun PluginWebViewScreen(
 
         AndroidView(
             modifier = Modifier.fillMaxSize(),
+            update = { wv ->
+                wv.setBackgroundColor(bgArgb)
+                val targetVis = if (active) View.VISIBLE else View.GONE
+                if (wv.visibility != targetVis) wv.visibility = targetVis
+            },
             factory = { ctx ->
                 val assetLoader = WebViewAssetLoader.Builder()
                     .setDomain("plugin.shua.local")
-                    .addPathHandler("/", WebViewAssetLoader.InternalStoragePathHandler(ctx, pluginDir))
                     .addPathHandler("/host-assets/", WebViewAssetLoader.InternalStoragePathHandler(ctx, AppStorage.assetsDir(ctx)))
+                    .addPathHandler("/", WebViewAssetLoader.InternalStoragePathHandler(ctx, pluginDir))
                     .build()
 
                 WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(bgArgb)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    settings.setSupportZoom(false)
+                    settings.builtInZoomControls = false
+                    settings.displayZoomControls = false
 
                     addJavascriptInterface(
                         object {
+                            @JavascriptInterface
+                            fun setCanGoBack(can: Boolean) {
+                                scope.launch(Dispatchers.Main) {
+                                    jsCanGoBack = can
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun setBottomBarVisible(visible: Boolean) {
+                                scope.launch(Dispatchers.Main) {
+                                    onBottomBarVisibilityChange(visible)
+                                }
+                            }
+
                             @JavascriptInterface
                             fun postMessage(rawJson: String) {
                                 scope.launch {
@@ -151,6 +322,9 @@ fun PluginWebViewScreen(
                                             }
                                         }
                                     }
+                                    if (respJson.contains("\"error\":{")) {
+                                        Log.w("PluginWebView", "RPC error for $pluginId: $respJson")
+                                    }
                                     post {
                                         evaluateJavascript(
                                             "window.__shuaOnResponse && window.__shuaOnResponse($respJson);",
@@ -163,17 +337,41 @@ fun PluginWebViewScreen(
                         "_ShuaAndroidBridge"
                     )
 
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                            Log.i(
+                                "PluginWebView",
+                                "[${cm.messageLevel()}] ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})"
+                            )
+                            return super.onConsoleMessage(cm)
+                        }
+                    }
+
                     webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(
                             view: WebView,
                             request: WebResourceRequest
                         ): WebResourceResponse? {
                             val url = request.url
+                            val scheme = url.scheme?.lowercase().orEmpty()
+                            if (scheme == "about" || scheme == "data" || scheme == "blob") {
+                                return null
+                            }
                             val host = url.host?.lowercase().orEmpty()
                             if (host == "plugin.shua.local") {
+                                if (url.path == "/favicon.ico") {
+                                    return WebResourceResponse(
+                                        "image/x-icon",
+                                        null,
+                                        204,
+                                        "No Content",
+                                        emptyMap(),
+                                        ByteArrayInputStream(ByteArray(0))
+                                    )
+                                }
                                 return assetLoader.shouldInterceptRequest(url)
                             }
-                            if (allowNetwork && url.scheme == "https" && host in allowedHosts) {
+                            if (allowNetwork && scheme == "https" && host in allowedHosts) {
                                 return null
                             }
                             return WebResourceResponse(
@@ -186,15 +384,53 @@ fun PluginWebViewScreen(
                             )
                         }
 
+                        override fun onReceivedError(
+                            view: WebView,
+                            request: WebResourceRequest,
+                            error: WebResourceError
+                        ) {
+                            Log.e(
+                                "PluginWebView",
+                                "onReceivedError ${request.url}: ${error.errorCode} ${error.description}"
+                            )
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView,
+                            request: WebResourceRequest,
+                            errorResponse: WebResourceResponse
+                        ) {
+                            Log.e(
+                                "PluginWebView",
+                                "onReceivedHttpError ${request.url}: ${errorResponse.statusCode} ${errorResponse.reasonPhrase}"
+                            )
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView,
+                            detail: RenderProcessGoneDetail
+                        ): Boolean {
+                            Log.e(
+                                "PluginWebView",
+                                "onRenderProcessGone didCrash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}"
+                            )
+                            return true
+                        }
+
                         override fun onPageFinished(view: WebView, url: String?) {
                             super.onPageFinished(view, url)
+                            Log.i("PluginWebView", "onPageFinished: $url")
+                            view.evaluateJavascript(
+                                "window.__shuaImmersive = $immersive; window.__shuaHasBack = ${onBack != null};",
+                                null
+                            )
                             view.evaluateJavascript(SHUA_HOST_SHIM_JS, null)
                             themeTokens?.let { view.evaluateJavascript(buildThemeCssInjectionJs(it), null) }
                         }
                     }
 
                     val encodedRoute = Uri.encode(route)
-                    loadUrl("https://plugin.shua.local/$entryRel?route=$encodedRoute")
+                    loadUrl("https://plugin.shua.local/$entryRel?route=$encodedRoute&immersive=$immersive&hasBack=${onBack != null}")
                     webViewRef = this
                 }
             }
@@ -205,6 +441,7 @@ fun PluginWebViewScreen(
 private fun buildThemeCssInjectionJs(t: ThemeTokensDto): String = """
     (function() {
       var r = document.documentElement;
+      if (!r || !r.style) return;
       r.style.setProperty('--shua-bg', '${t.background}');
       r.style.setProperty('--shua-surface', '${t.surface}');
       r.style.setProperty('--shua-surface-variant', '${t.surfaceVariant}');
@@ -258,3 +495,9 @@ private val SHUA_HOST_SHIM_JS = """
       };
     })();
 """.trimIndent()
+
+private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }
+}.getOrNull()

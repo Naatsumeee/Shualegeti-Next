@@ -246,9 +246,13 @@ fun ExtensionCenterScreen(
                         extractManifestDescription(plugin.manifestJson)
                             .ifBlank { catalogEntry?.description.orEmpty() }
                     }
+                    val availableUpdateVersion = catalogEntry?.takeIf {
+                        it.versionCode > plugin.versionCode || (it.version.isNotBlank() && it.version != plugin.version)
+                    }?.version
                     InstalledPluginCard(
                         plugin = plugin,
                         description = parsedDesc,
+                        availableUpdateVersion = availableUpdateVersion,
                         installTask = uiState.activeInstall?.takeIf { it.id == plugin.pluginId },
                         anyBusy = uiState.activeInstall != null,
                         canReinstall = catalogEntry?.downloads?.isNotEmpty() == true,
@@ -497,6 +501,7 @@ private fun InstalledPackCard(
 private fun InstalledPluginCard(
     plugin: InstalledPluginEntity,
     description: String,
+    availableUpdateVersion: String?,
     installTask: InstallTaskUi?,
     anyBusy: Boolean,
     canReinstall: Boolean,
@@ -515,14 +520,32 @@ private fun InstalledPluginCard(
         borderColor = if (isDisabled) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f) else extra.creamLine
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     plugin.name,
-                    style = serifTitle(15.sp, FontWeight.Medium),
+                    style = serifTitle(16.sp, FontWeight.SemiBold),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.weight(1f).alpha(contentAlpha)
                 )
+                if (plugin.enabled && plugin.type == PluginType.MINIAPP.name) {
+                    OutlinedButton(
+                        onClick = onOpen,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("打开", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            Column(Modifier.alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FixedMetaLine(
                     version = plugin.version,
                     trustText = trustLabel(plugin.trustLevel),
@@ -549,22 +572,22 @@ private fun InstalledPluginCard(
                     color = MaterialTheme.colorScheme.outline
                 )
             }
+            if (!availableUpdateVersion.isNullOrBlank() && installTask == null) {
+                Text(
+                    "发现新版本 v$availableUpdateVersion，请点击左下角「重装」更新",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = extra.terracottaDeep
+                )
+            }
             if (installTask != null) {
                 InlineInstallProgress(installTask)
             }
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (plugin.enabled && plugin.type == PluginType.MINIAPP.name) {
-                    OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(10.dp)) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("打开")
-                    }
-                    Spacer(Modifier.width(8.dp))
-                }
                 TextButton(onClick = onUninstall, enabled = !anyBusy) {
                     Text("删除", color = extra.sage)
                 }

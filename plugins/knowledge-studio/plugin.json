@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "top.naatsumeee.plugin.knowledge-studio",
+  "name": "知识库与 AI 出题工坊",
+  "version": "1.2.7",
+  "versionCode": 127,
+  "type": "MINIAPP",
+  "description": "离线知识库大纲、神经图谱、AI SVG/HTML 原理图与定制 AI 出题（支持独立热更新与 .kbk 导入导出）",
+  "author": "Naatsumeee",
+  "minHostApi": 1,
+  "permissions": [
+    "bank.read",
+    "bank.write",
+    "knowledge.read",
+    "knowledge.write",
+    "attachment.write",
+    "ai.chat",
+    "storage.private"
+  ],
+  "entry": "dist/index.html",
+  "extensionPoints": [
+    {
+      "slot": "toolbox.home",
+      "title": "知识库工坊",
+      "subtitle": "大纲 · 神经图谱 · 原理图 · AI 出题",
+      "route": "/"
+    }
+  ]
+}

@@ -20,7 +20,6 @@ import top.naatsumeee.shua.next.data.DataBuildConfig
 import top.naatsumeee.shua.next.data.NextAppContainer
 import top.naatsumeee.shua.next.data.NextHost
 import top.naatsumeee.shua.next.data.db.AppDatabase
-import top.naatsumeee.shua.next.data.knowledge.KnowledgeBuildWorker
 import top.naatsumeee.shua.next.data.repo.AiPracticeRepository
 import top.naatsumeee.shua.next.data.repo.BankRepository
 import top.naatsumeee.shua.next.data.repo.KnowledgeRepository
@@ -120,8 +119,5 @@ class ShuaNextApp : Application(), NextAppContainer {
         NextHost.init(this)
         Haptics.init(this)
         AutomationWorker.schedulePeriodic(this)
-        appScope.launch(Dispatchers.IO) {
-            runCatching { KnowledgeBuildWorker.reconcileStaleBuilds(this@ShuaNextApp) }
-        }
     }
 }

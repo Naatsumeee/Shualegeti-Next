@@ -40,6 +40,7 @@ dependencies {
     api(libs.androidx.webkit)
     api(libs.tink.android)
     api(libs.androidx.work.runtime)
+    implementation(libs.androidx.activity.compose)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.robolectric)

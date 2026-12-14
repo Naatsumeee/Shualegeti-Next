@@ -1,6 +1,7 @@
 package top.naatsumeee.shua.next.ui
 
 import android.net.Uri
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -18,6 +19,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Extension
@@ -32,7 +37,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -49,9 +56,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.naatsumeee.shua.next.ShuaNextApp
+import top.naatsumeee.shua.next.contract.plugin.OfficialPluginIds
 import top.naatsumeee.shua.next.contract.uri.ShuaUri
 import top.naatsumeee.shua.next.data.NextHost
 import top.naatsumeee.shua.next.data.db.StudyMode
+import top.naatsumeee.shua.next.data.ingest.DocumentIngestor
 import top.naatsumeee.shua.next.data.model.PdfExportSource
 import top.naatsumeee.shua.next.data.settings.AppSettings
 import top.naatsumeee.shua.next.plugin.PluginWebViewScreen
@@ -65,12 +74,7 @@ import top.naatsumeee.shua.next.ui.exam.ExamScreen
 import top.naatsumeee.shua.next.ui.extension.ExtensionCenterScreen
 import top.naatsumeee.shua.next.ui.generate.GenerateScreen
 import top.naatsumeee.shua.next.ui.import_.ImportScreen
-import top.naatsumeee.shua.next.ui.knowledge.KnowledgeDetailScreen
-import top.naatsumeee.shua.next.ui.knowledge.KnowledgeListScreen
 import top.naatsumeee.shua.next.ui.maintenance.MaintenanceSetupScreen
-import top.naatsumeee.shua.next.ui.practice.AiPracticeReportScreen
-import top.naatsumeee.shua.next.ui.practice.AiPracticeSessionScreen
-import top.naatsumeee.shua.next.ui.practice.AiPracticeSetupScreen
 import top.naatsumeee.shua.next.ui.question.SingleQuestionScreen
 import top.naatsumeee.shua.next.ui.search.SearchScreen
 import top.naatsumeee.shua.next.ui.settings.SettingsScreen
@@ -103,11 +107,6 @@ object Routes {
     const val MAINTENANCE = "maintenance/{kind}?ids={ids}"
     const val PDF_EXPORT = "pdf_export/{source}"
     const val KNOWLEDGE_TAB = "knowledge_tab"
-    const val KNOWLEDGE_LIST = "knowledge_list?bankId={bankId}"
-    const val KNOWLEDGE_DETAIL = "knowledge/{kbId}?graph={graph}&highlight={highlight}"
-    const val AI_PRACTICE_SETUP = "ai_practice_setup?kbId={kbId}&nodeIds={nodeIds}"
-    const val AI_PRACTICE_SESSION = "ai_practice_session/{sessionId}"
-    const val AI_PRACTICE_REPORT = "ai_practice_report/{sessionId}"
     const val AI_BANK_FOLDER = "ai_bank_folder?category={category}"
     const val PLUGIN_WEBVIEW = "plugin/{pluginId}?route={route}"
 
@@ -140,27 +139,6 @@ object Routes {
     fun singleQuestion(questionId: Long, runId: String? = null) =
         "single_question/$questionId" + (runId?.let { "?runId=${Uri.encode(it)}" } ?: "")
 
-    fun knowledgeList(bankId: Long? = null) =
-        "knowledge_list" + (bankId?.let { "?bankId=$it" } ?: "")
-
-    fun knowledgeDetail(kbId: Long, graph: Boolean = false, highlightIds: List<Long> = emptyList()): String {
-        val parts = buildList {
-            if (graph) add("graph=true")
-            if (highlightIds.isNotEmpty()) add("highlight=${highlightIds.joinToString(",")}")
-        }
-        return "knowledge/$kbId" + parts.takeIf { it.isNotEmpty() }?.joinToString("&", prefix = "?").orEmpty()
-    }
-
-    fun aiPracticeSetup(kbId: Long? = null, nodeIds: List<Long> = emptyList()): String {
-        val parts = buildList {
-            kbId?.let { add("kbId=$it") }
-            if (nodeIds.isNotEmpty()) add("nodeIds=${nodeIds.joinToString(",")}")
-        }
-        return "ai_practice_setup" + parts.takeIf { it.isNotEmpty() }?.joinToString("&", prefix = "?").orEmpty()
-    }
-
-    fun aiPracticeSession(sessionId: String) = "ai_practice_session/$sessionId"
-    fun aiPracticeReport(sessionId: String) = "ai_practice_report/$sessionId"
     fun aiBankFolder(category: String? = null) =
         "ai_bank_folder" + (category?.let { "?category=${Uri.encode(it)}" } ?: "")
 
@@ -200,8 +178,27 @@ fun AppRoot(
     val scope = rememberCoroutineScope()
     val settings by remember { NextHost.container.settings.settings }
         .collectAsState(initial = AppSettings())
-    val activeTabs = remember(settings.showKnowledgeTab, settings.showExtensionsTab) {
-        buildHomeTabs(settings.showKnowledgeTab, settings.showExtensionsTab)
+    val installedPlugins by remember { NextHost.container.database.pluginDao().observeAll() }
+        .collectAsState(initial = emptyList())
+    // 首帧为 emptyList()，需等首个快照到达后再判定「未安装」，避免误跳扩展中心
+    var pluginsLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(installedPlugins) {
+        if (!pluginsLoaded) pluginsLoaded = true
+    }
+    val knowledgePluginEntity = installedPlugins.firstOrNull {
+        it.pluginId == OfficialPluginIds.KNOWLEDGE_STUDIO && it.enabled
+    }
+    val knowledgePluginReady = knowledgePluginEntity != null
+    val knowledgePluginKey = knowledgePluginEntity?.updatedAt ?: 0L
+    var knowledgeTabMounted by remember { mutableStateOf(false) }
+    val pickDocumentText: suspend (android.content.Context, Uri) -> String = remember {
+        { ctx, uri -> DocumentIngestor(ctx).ingest(uri) }
+    }
+    val activeTabs = remember(knowledgePluginReady, settings.showKnowledgeTab, settings.showExtensionsTab) {
+        buildHomeTabs(
+            showKnowledge = knowledgePluginReady && settings.showKnowledgeTab,
+            showExtensions = settings.showExtensionsTab
+        )
     }
     val activeDockTabs = remember(activeTabs) { activeTabs.map { DockTab(it.route, it.label, it.icon) } }
     val activeRoutes = remember(activeTabs) { activeTabs.map { it.route } }
@@ -209,14 +206,21 @@ fun AppRoot(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showBottomBar = currentRoute in activeRoutes
+    val onKnowledgeTab = currentRoute == Routes.KNOWLEDGE_TAB
+    var knowledgeBottomBarVisible by remember { mutableStateOf(true) }
+    val showBottomBar = currentRoute in activeRoutes && !(onKnowledgeTab && !knowledgeBottomBarVisible)
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     fun openPlugin(pluginId: String, route: String) {
         navController.navigate(Routes.plugin(pluginId, route))
     }
 
     fun handleShuaUri(uri: ShuaUri) {
+        if (pluginsLoaded && !knowledgePluginReady && uri.kind in setOf("kb", "kb-node", "knowledge_base", "knowledge_node")) {
+            navController.navigate(Routes.EXTENSIONS)
+            return
+        }
         scope.launch {
             when (uri.kind) {
                 "bank" -> {
@@ -227,13 +231,13 @@ fun AppRoot(
                     val q = withContext(Dispatchers.IO) { NextHost.container.database.questionDao().getByUuid(uri.id) }
                     if (q != null) navController.navigate(Routes.singleQuestion(q.id))
                 }
-                "knowledge_node" -> {
+                "kb-node", "knowledge_node" -> {
                     val node = withContext(Dispatchers.IO) { NextHost.container.database.knowledgeDao().getNodeByUuid(uri.id) }
-                    if (node != null) navController.navigate(Routes.knowledgeDetail(node.kbId, highlightIds = listOf(node.id)))
+                    if (node != null) openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, "/kb/${node.kbId}?highlight=${node.id}")
                 }
-                "knowledge_base" -> {
+                "kb", "knowledge_base" -> {
                     val kb = withContext(Dispatchers.IO) { NextHost.container.database.knowledgeDao().getBaseByUuid(uri.id) }
-                    if (kb != null) navController.navigate(Routes.knowledgeDetail(kb.id))
+                    if (kb != null) openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, "/kb/${kb.id}")
                 }
                 "plugin" -> openPlugin(uri.id, uri.subPath ?: "/")
                 "extensions" -> navController.navigate(Routes.EXTENSIONS)
@@ -251,6 +255,19 @@ fun AppRoot(
         val uri = pendingDeepLink ?: return@LaunchedEffect
         handleShuaUri(uri)
         onConsumeDeepLink()
+    }
+
+    LaunchedEffect(knowledgePluginReady, currentRoute) {
+        if (currentRoute == Routes.KNOWLEDGE_TAB && knowledgePluginReady) {
+            knowledgeTabMounted = true
+        }
+        if (pluginsLoaded && !knowledgePluginReady) {
+            knowledgeTabMounted = false
+            knowledgeBottomBarVisible = true
+            if (currentRoute == Routes.KNOWLEDGE_TAB) {
+                navController.popBackStack(Routes.BANKS, inclusive = false)
+            }
+        }
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -293,6 +310,54 @@ fun AppRoot(
                 }
             }
         ) { _ ->
+            var containerWidthPx by remember { mutableStateOf(1080f) }
+            val knowledgeAlpha = remember { Animatable(if (onKnowledgeTab) 1f else 0f) }
+            val knowledgeSlidePx = remember { Animatable(0f) }
+            var lastRouteForSlide by remember { mutableStateOf(currentRoute) }
+            var keepKnowledgeOnTop by remember { mutableStateOf(onKnowledgeTab) }
+
+            LaunchedEffect(currentRoute) {
+                val prevRoute = lastRouteForSlide
+                lastRouteForSlide = currentRoute
+                if (prevRoute == currentRoute) return@LaunchedEffect
+                val prevIdx = tabIndex(prevRoute.orEmpty(), activeRoutes)
+                val curIdx = tabIndex(currentRoute.orEmpty(), activeRoutes)
+                val shift = (containerWidthPx / 12f).coerceAtLeast(48f)
+                if (currentRoute == Routes.KNOWLEDGE_TAB) {
+                    val dir = if (curIdx >= prevIdx) 1f else -1f
+                    keepKnowledgeOnTop = true
+                    knowledgeSlidePx.snapTo(dir * shift)
+                    knowledgeAlpha.snapTo(0f)
+                    coroutineScope {
+                        launch {
+                            knowledgeSlidePx.animateTo(
+                                0f,
+                                tween(155, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                            )
+                        }
+                        launch { knowledgeAlpha.animateTo(1f, tween(110)) }
+                    }
+                } else if (prevRoute == Routes.KNOWLEDGE_TAB) {
+                    val dir = if (curIdx >= prevIdx) 1f else -1f
+                    coroutineScope {
+                        launch {
+                            knowledgeSlidePx.animateTo(
+                                -dir * shift,
+                                tween(140, easing = androidx.compose.animation.core.FastOutLinearInEasing)
+                            )
+                        }
+                        launch { knowledgeAlpha.animateTo(0f, tween(95)) }
+                    }
+                    keepKnowledgeOnTop = false
+                    knowledgeSlidePx.snapTo(0f)
+                }
+            }
+
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { if (it.width > 0) containerWidthPx = it.width.toFloat() }
+            ) {
             NavHost(
                 navController = navController,
                 startDestination = Routes.BANKS,
@@ -383,12 +448,13 @@ fun AppRoot(
                 composable(Routes.BANKS) {
                     BankListScreen(
                         contentPadding = PaddingValues(top = topInset, bottom = 8.dp),
+                        knowledgeSuiteReady = knowledgePluginReady,
                         onOpenBank = { navController.navigate(Routes.bankDetail(it)) },
                         onImportText = { navController.navigate(Routes.IMPORT_TEXT) },
                         onImportFile = { jobId -> navController.navigate(Routes.importFile(jobId)) },
                         onContinueAdd = { bankId -> navController.navigate(Routes.importFile(targetBankId = bankId)) },
                         onSearch = { navController.navigate(Routes.SEARCH) },
-                        onOpenKnowledge = { navController.navigate(Routes.knowledgeList()) },
+                        onOpenKnowledge = { openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, "/") },
                         onOpenAiFolder = { navController.navigate(Routes.aiBankFolder()) }
                     )
                 }
@@ -399,17 +465,16 @@ fun AppRoot(
                         onBack = { navController.popBackStack() },
                         onOpenCategory = { cat -> navController.navigate(Routes.aiBankFolder(cat)) },
                         onOpenBank = { bankId -> navController.navigate(Routes.bankDetail(bankId)) },
-                        onOpenSession = { sid -> navController.navigate(Routes.aiPracticeSession(sid)) },
-                        onStartAiPractice = { kbId -> navController.navigate(Routes.aiPracticeSetup(kbId)) }
+                        onOpenSession = { _ -> openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, "/practice") },
+                        onStartAiPractice = { kbId ->
+                            val r = if (kbId != null) "/practice?kbId=$kbId" else "/practice"
+                            openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, r)
+                        }
                     )
                 }
                 composable(Routes.KNOWLEDGE_TAB) {
-                    KnowledgeListScreen(
-                        contentPadding = PaddingValues(top = topInset),
-                        onBack = null,
-                        onOpenKb = { kbId -> navController.navigate(Routes.knowledgeDetail(kbId)) },
-                        onOpenPracticeSetup = { kbId -> navController.navigate(Routes.aiPracticeSetup(kbId)) }
-                    )
+                    // 常驻保活在同级 Box 层，切换 Tab 零重建、零卡顿
+                    Box(Modifier.fillMaxSize())
                 }
                 composable(Routes.WRONGBOOK) {
                     WrongBookScreen(
@@ -486,8 +551,8 @@ fun AppRoot(
                             if (ids.size == 1) navController.navigate(Routes.editor(ids.first()))
                             else navController.navigate(Routes.maintenance("edit", ids))
                         },
-                        onOpenKnowledge = { bId -> navController.navigate(Routes.knowledgeList(bId)) },
-                        onOpenAiReport = { bId -> navController.navigate(Routes.aiPracticeReport("bank_$bId")) },
+                        onOpenKnowledge = { bId -> openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, "/create?bankId=$bId") },
+                        onOpenAiReport = { bId -> openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, "/report?bankId=$bId") },
                         onOpenGroupChild = { childId -> navController.navigate(Routes.bankDetail(childId)) },
                         onOpenGroupAll = { navController.navigate(Routes.bankDetail(bankId, true)) }
                     )
@@ -553,7 +618,9 @@ fun AppRoot(
                         bankId = bankId,
                         modeName = mode,
                         onBack = { navController.popBackStack() },
-                        onOpenAiReport = { bId -> navController.navigate(Routes.aiPracticeReport("bank_$bId")) },
+                        onOpenAiReport = if (knowledgePluginReady) {
+                            { bId -> openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, "/report?bankId=$bId") }
+                        } else null,
                         onOpenPlugin = ::openPlugin
                     )
                 }
@@ -578,7 +645,7 @@ fun AppRoot(
                             navController.navigate(Routes.singleQuestion(qid, runId))
                         },
                         onOpenAiReport = { bId ->
-                            navController.navigate(Routes.aiPracticeReport("bank_$bId"))
+                            openPlugin(OfficialPluginIds.KNOWLEDGE_STUDIO, "/report?bankId=$bId")
                         }
                     )
                 }
@@ -613,70 +680,6 @@ fun AppRoot(
                         onOpenPlugin = ::openPlugin
                     )
                 }
-                composable(Routes.KNOWLEDGE_LIST) { entry ->
-                    val bankId = entry.arguments?.getString("bankId")?.toLongOrNull()
-                    KnowledgeListScreen(
-                        initialBankId = bankId,
-                        onBack = { navController.popBackStack() },
-                        onOpenKb = { kbId -> navController.navigate(Routes.knowledgeDetail(kbId)) },
-                        onOpenPracticeSetup = { kbId -> navController.navigate(Routes.aiPracticeSetup(kbId)) }
-                    )
-                }
-                composable(Routes.KNOWLEDGE_DETAIL) { entry ->
-                    val kbId = entry.arguments?.getString("kbId")?.toLongOrNull() ?: return@composable
-                    val graph = entry.arguments?.getString("graph") == "true"
-                    val highlight = entry.arguments?.getString("highlight").orEmpty()
-                        .split(',').mapNotNull { it.toLongOrNull() }.toSet()
-                    KnowledgeDetailScreen(
-                        kbId = kbId,
-                        initialGraphTab = graph,
-                        highlightIds = highlight,
-                        onBack = { navController.popBackStack() },
-                        onPractice = { id, nodeIds ->
-                            navController.navigate(Routes.aiPracticeSetup(id, nodeIds))
-                        },
-                        onOpenPlugin = ::openPlugin
-                    )
-                }
-                composable(Routes.AI_PRACTICE_SETUP) { entry ->
-                    val kbId = entry.arguments?.getString("kbId")?.toLongOrNull()
-                    val nodeIds = entry.arguments?.getString("nodeIds").orEmpty()
-                        .split(',').mapNotNull { it.toLongOrNull() }
-                    AiPracticeSetupScreen(
-                        initialKbId = kbId,
-                        initialNodeIds = nodeIds,
-                        onBack = { navController.popBackStack() },
-                        onOpenSession = { sid -> navController.navigate(Routes.aiPracticeSession(sid)) },
-                        onOpenReport = { sid -> navController.navigate(Routes.aiPracticeReport(sid)) },
-                        onOpenBank = { bId -> navController.navigate(Routes.bankDetail(bId)) }
-                    )
-                }
-                composable(Routes.AI_PRACTICE_SESSION) { entry ->
-                    val sid = entry.arguments?.getString("sessionId") ?: return@composable
-                    AiPracticeSessionScreen(
-                        sessionId = sid,
-                        onBack = { navController.popBackStack() },
-                        onFinished = { finishedId ->
-                            navController.navigate(Routes.aiPracticeReport(finishedId)) {
-                                popUpTo(entry.destination.id) { inclusive = true }
-                            }
-                        },
-                        onOpenBank = { bId -> navController.navigate(Routes.bankDetail(bId)) }
-                    )
-                }
-                composable(Routes.AI_PRACTICE_REPORT) { entry ->
-                    val sid = entry.arguments?.getString("sessionId") ?: return@composable
-                    AiPracticeReportScreen(
-                        sessionId = sid,
-                        onBack = { navController.popBackStack() },
-                        onPracticeWeak = { kbId, weakIds ->
-                            navController.navigate(Routes.aiPracticeSetup(kbId, weakIds))
-                        },
-                        onOpenGraph = { kbId, weakIds ->
-                            navController.navigate(Routes.knowledgeDetail(kbId, graph = true, highlightIds = weakIds))
-                        }
-                    )
-                }
                 composable(Routes.PLUGIN_WEBVIEW) { entry ->
                     val pluginId = entry.arguments?.getString("pluginId") ?: return@composable
                     val route = entry.arguments?.getString("route")?.let { Uri.decode(it) } ?: "/"
@@ -684,9 +687,40 @@ fun AppRoot(
                         pluginId = pluginId,
                         route = route,
                         dispatcher = app.hostBridgeDispatcher,
+                        immersive = (pluginId == OfficialPluginIds.KNOWLEDGE_STUDIO),
+                        onPickDocumentText = pickDocumentText,
                         onBack = { navController.popBackStack() }
                     )
                 }
+            }
+            if (knowledgeTabMounted && knowledgePluginReady) {
+                androidx.compose.runtime.key(knowledgePluginKey) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (onKnowledgeTab || keepKnowledgeOnTop) 1f else -1f)
+                            .graphicsLayer {
+                                alpha = knowledgeAlpha.value
+                                translationX = knowledgeSlidePx.value
+                            }
+                    ) {
+                        PluginWebViewScreen(
+                            pluginId = OfficialPluginIds.KNOWLEDGE_STUDIO,
+                            route = "/",
+                            dispatcher = app.hostBridgeDispatcher,
+                            immersive = true,
+                            active = onKnowledgeTab,
+                            contentPadding = PaddingValues(
+                                top = topInset,
+                                bottom = if (knowledgeBottomBarVisible) 92.dp else navBottomInset
+                            ),
+                            onPickDocumentText = pickDocumentText,
+                            onBottomBarVisibilityChange = { knowledgeBottomBarVisible = it },
+                            onBack = null
+                        )
+                    }
+                }
+            }
             }
         }
     }

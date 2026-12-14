@@ -4,8 +4,8 @@
 
 ## 项目定位与多仓库拓扑
 
-- **应用名**：刷了个题 Next（`applicationId = top.naatsumeee.shua.next`，`versionName = "0.1.0"`，`versionCode = 1000 + gitCommitCount`）
-- **基线来源**：从 `ShuaLeGeTi v1.7.0` 架构重塑而来，将约 93MB 原生 RapidOCR 模型权重、6.9MB PDF 中文字体与连拍扫描模块拆出基础 APK（Release arm64 约 `46,383,989 B / 44.2 MiB`），保留完整刷题 / 测试 / 错题本 / 知识库图谱 / AI 出题 / 6 套主题 / ML Kit 中文离线 OCR，并构建插件化与按需资源包底座。可与正式版 `com.examhelper.shua` 同机共存，无损导入 `.shua`（v1/v2）与 `.qbk`。
+- **应用名**：刷了个题 Next（`applicationId = top.naatsumeee.shua.next`，`versionName = "1.0.0"`，`versionCode = 1000 + gitCommitCount`）
+- **基线来源**：从 `ShuaLeGeTi v1.7.0` 架构重塑而来，将约 93MB 原生 RapidOCR 模型权重、6.9MB PDF 中文字体与知识库/AI 出题模块拆出基础 APK，保留完整刷题 / 测试 / 错题本 / 连拍扫描与 OpenCV 纠偏 / 6 套主题 / ML Kit 中文离线 OCR，并构建插件化与按需资源包底座。可与正式版 `com.examhelper.shua` 同机共存，无损导入 `.shua`（v1/v2）、`.qbk` 与 `.kbk`。
 - **多仓库拓扑**：
   - **主源码仓库**：`E:\Projects\Shualegeti-Next` → `https://github.com/Naatsumeee/Shualegeti-Next`（`main`）
   - **扩展与发布仓库（索引 + 资源包 + APK）**：GitHub `Naatsumeee/Shualegeti-Next-Release`（`main`） & Gitee `Naatsumeee/Shualegeti-Next-Release`（`master`）
@@ -13,9 +13,9 @@
   - **正式版主仓库（基线对照）**：`E:\Projects\1023-exam-helper` → `https://github.com/Naatsumeee/ShuaLeGeTi`（`v1.7.0`）
   - **抖音宣发图文工程**：`E:\Projects\Others\shualegeti-next-douyin\`（6 张 `1600×1200` 4:3 PNG 位于 `output/`）
 
-## 9 + 1 模块架构
+## 8 + 1 模块架构
 
-9 个业务/核心模块 + 1 个原生 OCR JNI 桥接模块（不含权重，权重走 `.pack.zip`）：
+8 个业务/核心模块 + 1 个原生 OCR JNI 桥接模块（不含权重，权重走 `.pack.zip`）：
 
 1. `:core-contract`（纯 Kotlin JVM）：跨模块契约、JSON-RPC 2.0 模型、`SyncMeta`/`UuidV7`、`ShuaUri`、`PluginManifest`、`AssetPackManifest`、`UiSlots`、`DomainEvent`、`AiGateway`、4 阶段管线接口、`ScriptEngine` 接口（仅接口，不内置 JS 运行时）。
 2. `:core-llm`：OpenAI 兼容 `LlmClient`（支持 SSE 流式与前缀缓存优化）、`BalanceClient`、`DefaultAiGateway`（插件通过 `callerId = "plugin:<id>"` 走宿主配额与账本，绝不暴露明文 API Key）。
@@ -23,18 +23,17 @@
 4. `:core-ui`：6 套日/夜双色主题（`UiStyle`）+ `exportThemeTokens()`、中文排印保护、自研 `Latex`/`Markdown` 渲染、`QuestionImagesRow`、`UiSlotBar`、`LiquidDock`。
 5. `:pack-ocr`：ML Kit 中文 OCR + 双栏阅读顺序重排 + 4 阶段解析/出题管线 + PDF 错题导出引擎 + `DefaultAssetPackManager`（支持首选镜像源切换、故障回退与 `.disabled` 启停）。
 6. `:plugin-runtime`：`WebViewAssetLoader` + 域名白名单 + 6 主题 CSS 变量注入 + `HostBridgeDispatcher`（JSON-RPC 2.0 七大命名空间）+ `Ed25519Verifier` + `PluginTrustEvaluator` + `AutomationWorker`（WorkManager 周期触发）。
-7. `:feature-study`：题库、做题（跟手切题动画）、测试、错题本、PDF 导出（缺字体包引导一键下载）、拍照连拍与 OpenCV 透视纠偏（依赖 `:ocrlibrary` 并受 `scan.camera.import` 扩展包门控）、编辑、搜索、统计、设置。
-8. `:feature-knowledge`：知识库大纲/神经图谱、AI 定制出题与薄弱点报告。
-9. `:app`：`ShuaNextApp`（实现 `NextAppContainer`，持有应用级 `ExtensionCenterController`）、`MainActivity`（edge-to-edge + `shua://` 深链）、`AppRoot`、`ExtensionCenterScreen`。
-10. `:ocrlibrary`（`rapidocr-src/OcrLibrary`）：NDK r27 + `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`（16KB 页对齐硬要求）+ onnxruntime 1.20 + opencv-mobile 3.4.15 JNI 桥接。
+7. `:feature-study`：题库、做题（跟手切题动画）、测试、错题本、PDF 导出（缺字体包引导一键下载）、内置拍照连拍与 OpenCV 透视纠偏（直接依赖 `:ocrlibrary`）、编辑、搜索、统计、设置。
+8. `:app`：`ShuaNextApp`（实现 `NextAppContainer`，持有应用级 `ExtensionCenterController`）、`MainActivity`（edge-to-edge + `shua://` 深链）、`AppRoot`、`ExtensionCenterScreen`。
+9. `:ocrlibrary`（`rapidocr-src/OcrLibrary`）：NDK r27 + `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`（16KB 页对齐硬要求）+ onnxruntime 1.20 + opencv-mobile 3.4.15 JNI 桥接。
 
-## 已上线官方 L1 资源包（`.pack.zip`）
+## 已上线官方 L1 扩展与资源包
 
-| 扩展 ID | 版本 | 大小 | 声明能力 (`provides`) |
-|---|---|---|---|
-| `top.naatsumeee.pack.pdf-fonts-cn` | `v1.0.0` | `4.0 MB` | `pdf.fonts.cn` |
-| `top.naatsumeee.pack.rapidocr-ppv5` | `v1.0.0` | `22.5 MB` | `ocr.rapidocr.ppv5`、`layout.doclayout` |
-| `top.naatsumeee.pack.camera-scan` | `v1.0.0` | `1.1 KB` | `scan.camera.import`、`scan.opencv.enhance` |
+| 扩展 ID | 类型 | 版本 | 大小 | 声明能力 (`provides`) / 说明 |
+|---|---|---|---|---|
+| `top.naatsumeee.pack.pdf-fonts-cn` | `ASSET_PACK` | `v1.0.0` | `4.0 MB` | `pdf.fonts.cn` |
+| `top.naatsumeee.pack.rapidocr-ppv5` | `ASSET_PACK` | `v1.0.0` | `22.5 MB` | `ocr.rapidocr.ppv5`、`layout.doclayout` |
+| `top.naatsumeee.plugin.knowledge-studio` | `MINIAPP` | `v1.2.7` | `404 KB` | 知识库大纲（导航滑块/序号）、Obsidian 神经图谱、AI SVG/HTML 原理图、`.kbk` 导入导出、定制 AI 出题与离线 KaTeX 渲染（支持免发 APK 热更新） |
 
 ## 扩展中心、设置与 UI 关键决策
 

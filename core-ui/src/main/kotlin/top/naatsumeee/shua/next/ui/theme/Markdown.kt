@@ -9,20 +9,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -32,8 +38,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 
 /**
  * 轻量 Markdown 渲染器（零第三方依赖，纯 Compose 实现），与 [Latex] 协同工作。
@@ -48,6 +56,7 @@ import androidx.compose.ui.unit.sp
  * - 引用 `> x`、分隔线 `---` `***` `___`
  * - 围栏代码块 ``` 与 ```lang
  * - 表格 `| a | b |`（含分隔行）
+ * - 图片 `![alt](src "title")`（独立成行；由调用方通过 `MarkdownText` 的 `imageResolver` 换成可加载模型）
  * - **行内公式 `$..$` 与行间公式 `$$..$$` 交给 [Latex] 渲染**，两者可任意混排
  *
  * 不含任何 Markdown 标记的纯文本会退化为单个 Text，不额外测量。
@@ -70,6 +79,8 @@ object Markdown {
         data class Code(val lang: String, val code: String) : MdBlock
         data object Rule : MdBlock
         data class Table(val header: List<String>, val rows: List<List<String>>) : MdBlock
+        /** 独立成行的图片语法；[src] 可能是 URL、相对路径或 `shua://` 等自定义协议 */
+        data class Image(val alt: String, val src: String) : MdBlock
     }
 
     // ---------------- 解析 ----------------
@@ -79,6 +90,7 @@ object Markdown {
     private val headingRe = Regex("""^(#{1,6})\s+(.*)$""")
     private val ruleRe = Regex("""^\s*([-*_])\s*(?:\1\s*){2,}$""")
     private val tableSepRe = Regex("""^\s*\|?[\s:|-]+\|?\s*$""")
+    private val imageRe = Regex("""^\s*!\[([^]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
 
     private val lineHeadingRe = Regex("""(^|\n)[ \t]*#{1,6}[ \t]""")
 
@@ -147,6 +159,7 @@ object Markdown {
     fun looksLikeMarkdown(s: String): Boolean {
         if (s.isEmpty()) return false
         if ('\n' in s) return true
+        if ("![" in s && "](" in s) return true
         if ("**" in s || "__" in s || "`" in s) return true
         if (hasInlinePair(s, "~~", edgeGuard = false)) return true
         // 单行斜体：*重点* / _重点_（以前只认 **，导致单个星号原样显示给用户）
@@ -163,6 +176,10 @@ object Markdown {
     /** 仅用于单测：返回段落块序列（文本, 是否行间公式），用于验证 `$$` 拆分与定界符归一 */
     internal fun debugParaBlocks(text: String): List<Pair<String, Boolean>> =
         parse(text).filterIsInstance<MdBlock.Para>().map { it.text to it.displayMath }
+
+    /** 仅用于单测：返回图片块序列（alt, src），用于验证图片语法的识别与分段 */
+    internal fun debugImageBlocks(text: String): List<Pair<String, String>> =
+        parse(text).filterIsInstance<MdBlock.Image>().map { it.alt to it.src }
 
     private fun splitCells(line: String): List<String> {
         var t = line.trim()
@@ -328,6 +345,18 @@ object Markdown {
                 continue
             }
 
+            // 图片（独立成行）：必须在普通段落前判断，否则源码会原样进入段落
+            val image = imageRe.find(line)
+            if (image != null) {
+                flushPara()
+                out += MdBlock.Image(
+                    alt = image.groupValues[1].trim(),
+                    src = image.groupValues[2].trim()
+                )
+                i++
+                continue
+            }
+
             // 普通段落行（连续行合并）
             if (para.isNotEmpty()) para.append('\n')
             para.append(line.trim())
@@ -484,6 +513,9 @@ object Markdown {
      * @param text 原始文本（可能含 Markdown 与 `$公式$`）
      * @param style 正文基础样式，标题/列表都在它基础上派生
      * @param color 正文颜色
+     * @param imageResolver 把图片块的 `src` 换成 [coil.compose.AsyncImage] 可加载的模型
+     *                      （如解析 `shua://asset/...` 为本地 File / Uri）。返回 null 表示无法解析，
+     *                      此时会退化为紧凑提示条，绝不把原始 Markdown 源码打给用户。
      */
     @Composable
     fun MarkdownText(
@@ -491,8 +523,10 @@ object Markdown {
         modifier: Modifier = Modifier,
         style: TextStyle = MaterialTheme.typography.bodyMedium,
         color: Color = MaterialTheme.colorScheme.onSurface,
-        tight: Boolean = false
+        tight: Boolean = false,
+        imageResolver: ((String) -> Any?)? = null
     ) {
+        // 解析结果只和文本有关；imageResolver 只影响 Image 块最终加载的模型，不必进 key
         val blocks = remember(text) { if (looksLikeMarkdown(text)) parse(text) else emptyList() }
         val baseSp = if (style.fontSize.isSp) style.fontSize.value else 14f
 
@@ -655,6 +689,71 @@ object Markdown {
                                     )
                                 }
                                 TableRow(row, style, color, baseSp, header = false, codeBg = codeBg, codeFg = codeFg)
+                            }
+                        }
+                    }
+
+                    is MdBlock.Image -> {
+                        val model: Any? = imageResolver?.invoke(block.src)
+                            ?: block.src.takeIf {
+                                it.startsWith("http://") || it.startsWith("https://") ||
+                                    it.startsWith("file://") || it.startsWith("content://")
+                            }
+                        if (model != null) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(codeBg.copy(alpha = 0.4f))
+                                        .padding(6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AsyncImage(
+                                        model = model,
+                                        contentDescription = block.alt.ifBlank { "原理图" },
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 72.dp, max = 320.dp)
+                                            .wrapContentHeight(Alignment.CenterVertically)
+                                    )
+                                }
+                                if (block.alt.isNotBlank()) {
+                                    Text(
+                                        text = block.alt,
+                                        style = style.copy(fontSize = (baseSp * 0.84f).sp),
+                                        color = extra.inkSoft,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        } else {
+                            // 解析不到资源：给一条紧凑提示，避免把 ![](src) 源码暴露给用户
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(codeBg.copy(alpha = 0.4f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Image,
+                                    contentDescription = null,
+                                    tint = extra.inkSoft,
+                                    modifier = Modifier.width(16.dp).height(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = block.alt.ifBlank { "图片资源（${block.src}）" },
+                                    style = style.copy(fontSize = (baseSp * 0.88f).sp),
+                                    color = extra.inkSoft,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }

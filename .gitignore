@@ -13,4 +13,5 @@ output/
 Thumbs.db
 
 .kotlin/
+.cxx/
 MEMORY.md

@@ -87,7 +87,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val ocrEngine: String = top.naatsumeee.shua.next.data.settings.OcrEngine.ML_KIT,
         val rapidOcrConcurrency: Int = 1,
         val rapidOcrReady: Boolean = false,
-        val cameraScanReady: Boolean = false,
+        val cameraScanReady: Boolean = true,
         val ocrFingerprint: String? = null,
         val cachedOcrAt: Long? = null,
         val checkingOcrCache: Boolean = false,
@@ -119,12 +119,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 val rapidReady = packs.any {
                     it.enabled && top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_RAPIDOCR_PPV5 in it.provides
                 }
-                val cameraReady = packs.any {
-                    it.enabled && top.naatsumeee.shua.next.ocr.pack.DefaultAssetPackManager.CAPABILITY_CAMERA_SCAN in it.provides
-                }
                 _state.value = _state.value.copy(
                     rapidOcrReady = rapidReady,
-                    cameraScanReady = cameraReady
+                    cameraScanReady = true
                 )
             }
         }
